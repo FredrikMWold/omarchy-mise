@@ -134,6 +134,25 @@ class ParsingTests(unittest.TestCase):
                          [("update", "b4df82c", "latest", "pending"),
                           ("create", "missing", "installed (any version)", "pending")])
 
+    def test_outdated_herdr_mods_are_pending_updates(self):
+        plan = {"resources": [
+            {"id": {"kind": "package", "name": f"herdr:{name}"}, "action": "create",
+             "current": "missing", "desired": "installed (any version)"}
+            for name in ("FredrikMWold/herdr-issues", "https://git.example/me/x.git#mine", "app", "me/herdr-absent")
+        ]}
+        with tempfile.TemporaryDirectory() as home:
+            for folder in ("issues", "mine"):
+                subprocess.run(["git", "init", "-q", f"{home}/mods/{folder}"], check=True)
+                subprocess.run(["git", "-C", f"{home}/mods/{folder}", "-c", "user.name=t", "-c", "user.email=t@t",
+                                "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            client = Client()
+            client.env = {**client.env, "HERDR_APP_HOME": home}
+            rows = client.bootstrap_rows({}, plan, {})
+
+        self.assertEqual([(row["action"], row["desired"]) for row in rows],
+                         [("update", "latest"), ("update", "latest"),
+                          ("create", "installed (any version)"), ("create", "installed (any version)")])
+
     def test_plugin_keys_match_shorthand_and_clone_urls(self):
         keys = {Client.plugin_key(source) for source in (
             "FredrikMWold/omarchy-mise", "https://github.com/FredrikMWold/omarchy-mise.git",

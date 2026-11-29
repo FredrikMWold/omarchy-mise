@@ -351,6 +351,20 @@ class Client:
             result[self.plugin_key(origin)] = revision
         return result
 
+    def herdr_mod_revision(self, package):
+        """The short revision of a herdr package's mod checkout, named as the plugin names it."""
+        source, _, folder = package.partition("#")
+        folder = folder or re.sub(r"^herdr-", "", re.sub(r"(\.git)?/*$", "", source).rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+        home = Path(self.env.get("HERDR_APP_HOME") or self.home / ".config/herdr-app")
+        checkout = home / "mods" / folder
+        if not folder or folder.startswith(".") or not (checkout / ".git").is_dir():
+            return None
+        try:
+            return run(["git", "-C", str(checkout), "rev-parse", "--short", "HEAD"],
+                       env=self.env, timeout=5)[0].strip() or None
+        except DashboardError:
+            return None
+
     def bootstrap_rows(self, status, plan, declarations):
         result = []
         installed_plugins = None
@@ -401,11 +415,16 @@ class Client:
                     append_repo(name, repo, item)
                     continue
             current, desired, action = item.get("current", ""), item.get("desired", ""), item["action"]
-            # The omarchy-plugin package manager reports a plugin behind its origin as missing.
-            if kind == "package" and name.startswith("omarchy-plugin:") and current == "missing":
-                if installed_plugins is None:
-                    installed_plugins = self.omarchy_plugins()
-                revision = installed_plugins.get(self.plugin_key(name.split(":", 1)[1]))
+            # The omarchy-plugin and herdr package managers report a checkout behind its origin as missing.
+            if kind == "package" and current == "missing":
+                revision = None
+                manager, _, package = name.partition(":")
+                if manager == "omarchy-plugin":
+                    if installed_plugins is None:
+                        installed_plugins = self.omarchy_plugins()
+                    revision = installed_plugins.get(self.plugin_key(package))
+                elif manager == "herdr" and package != "app":
+                    revision = self.herdr_mod_revision(package)
                 if revision is not None:
                     current, desired, action = revision, "latest", "update"
             append(kind, name, current, desired, action)
