@@ -119,6 +119,27 @@ class ParsingTests(unittest.TestCase):
 
         self.assertEqual([row["state"] for row in rows], ["pending", "pending", "ok", "unknown"])
 
+    def test_outdated_omarchy_plugins_are_pending_updates(self):
+        plan = {"resources": [
+            {"id": {"kind": "package", "name": f"omarchy-plugin:{name}"}, "action": "create",
+             "current": "missing", "desired": "installed (any version)"}
+            for name in ("FredrikMWold/omarchy-mise", "https://github.com/someone/absent.git")
+        ]}
+        client = Client()
+        client.omarchy_plugins = lambda: {"github.com/fredrikmwold/omarchy-mise": "b4df82c"}
+
+        rows = client.bootstrap_rows({}, plan, {})
+
+        self.assertEqual([(row["action"], row["current"], row["desired"], row["state"]) for row in rows],
+                         [("update", "b4df82c", "latest", "pending"),
+                          ("create", "missing", "installed (any version)", "pending")])
+
+    def test_plugin_keys_match_shorthand_and_clone_urls(self):
+        keys = {Client.plugin_key(source) for source in (
+            "FredrikMWold/omarchy-mise", "https://github.com/FredrikMWold/omarchy-mise.git",
+            "git@github.com:fredrikmwold/omarchy-mise", "https://token@github.com/FredrikMWold/omarchy-mise/")}
+        self.assertEqual(keys, {"github.com/fredrikmwold/omarchy-mise"})
+
     def test_merged_dotfile_edits_keep_their_path(self):
         row = Client().dotfile_row({
             "path": "~/.copilot/settings.json", "edit": "merge:shared", "state": "differs",

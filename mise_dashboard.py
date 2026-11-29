@@ -327,8 +327,33 @@ class Client:
                                             (scope, str(path)))
         return configs, declarations
 
+    @staticmethod
+    def plugin_key(source):
+        source = source.strip().lower()
+        if re.fullmatch(r"[\w.-]+/[\w.-]+", source):
+            source = "github.com/" + source
+        source = re.sub(r"^[a-z][a-z0-9+.-]*://", "", source)
+        source = re.sub(r"^[^@/]*@", "", source)
+        source = re.sub(r"^([^/:]+):(?!\d)", r"\1/", source)
+        return re.sub(r"(\.git)?/*$", "", source)
+
+    def omarchy_plugins(self):
+        """Maps each installed Omarchy plugin's normalized origin to its short revision."""
+        result = {}
+        for path in sorted((self.home / ".config/omarchy/plugins").glob("*/.git")):
+            try:
+                origin = run(["git", "-C", str(path.parent), "remote", "get-url", "origin"],
+                             env=self.env, timeout=5)[0].strip()
+                revision = run(["git", "-C", str(path.parent), "rev-parse", "--short", "HEAD"],
+                               env=self.env, timeout=5)[0].strip()
+            except DashboardError:
+                continue
+            result[self.plugin_key(origin)] = revision
+        return result
+
     def bootstrap_rows(self, status, plan, declarations):
         result = []
+        installed_plugins = None
         seen = set()
         repos = {self.tilde(item["path"]): item
                  for item in rows(status.get("repos", []), "repositories")}
@@ -375,7 +400,15 @@ class Client:
                 if repo is not None:
                     append_repo(name, repo, item)
                     continue
-            append(kind, name, item.get("current", ""), item.get("desired", ""), item["action"])
+            current, desired, action = item.get("current", ""), item.get("desired", ""), item["action"]
+            # The omarchy-plugin package manager reports a plugin behind its origin as missing.
+            if kind == "package" and name.startswith("omarchy-plugin:") and current == "missing":
+                if installed_plugins is None:
+                    installed_plugins = self.omarchy_plugins()
+                revision = installed_plugins.get(self.plugin_key(name.split(":", 1)[1]))
+                if revision is not None:
+                    current, desired, action = revision, "latest", "update"
+            append(kind, name, current, desired, action)
         for name, item in repos.items():
             append_repo(name, item)
         for item in rows(status.get("tools", []), "tools"):
