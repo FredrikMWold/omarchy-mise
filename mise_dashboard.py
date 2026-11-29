@@ -423,7 +423,7 @@ class Client:
                     if installed_plugins is None:
                         installed_plugins = self.omarchy_plugins()
                     revision = installed_plugins.get(self.plugin_key(package))
-                elif manager == "herdr" and package != "app":
+                elif manager == "herdr":
                     revision = self.herdr_mod_revision(package)
                 if revision is not None:
                     current, desired, action = revision, "latest", "update"

@@ -138,7 +138,7 @@ class ParsingTests(unittest.TestCase):
         plan = {"resources": [
             {"id": {"kind": "package", "name": f"herdr:{name}"}, "action": "create",
              "current": "missing", "desired": "installed (any version)"}
-            for name in ("FredrikMWold/herdr-issues", "https://git.example/me/x.git#mine", "app", "me/herdr-absent")
+            for name in ("FredrikMWold/herdr-issues", "https://git.example/me/x.git#mine", "me/herdr-absent")
         ]}
         with tempfile.TemporaryDirectory() as home:
             for folder in ("issues", "mine"):
@@ -150,8 +150,7 @@ class ParsingTests(unittest.TestCase):
             rows = client.bootstrap_rows({}, plan, {})
 
         self.assertEqual([(row["action"], row["desired"]) for row in rows],
-                         [("update", "latest"), ("update", "latest"),
-                          ("create", "installed (any version)"), ("create", "installed (any version)")])
+                         [("update", "latest"), ("update", "latest"), ("create", "installed (any version)")])
 
     def test_plugin_keys_match_shorthand_and_clone_urls(self):
         keys = {Client.plugin_key(source) for source in (
