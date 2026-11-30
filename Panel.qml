@@ -137,7 +137,7 @@ Panel {
 
   readonly property var reviewKinds: ({
     incoming: "incoming", outgoing: "outgoing", other: "other", local: "local",
-    conflicts: "conflicts", checkpoint: "checkpoint", pathHistory: "path-history", bootstrapRun: "bootstrap"
+    conflicts: "conflicts", checkpoint: "checkpoint", pathHistory: "path-history"
   })
 
   function go(target, argument) {
@@ -146,6 +146,9 @@ Panel {
   }
 
   function enter(target, argument) {
+    // The preview now lives on the Bootstrap page; keep the old view name working.
+    if (target === "bootstrapRun") target = "bootstrap"
+    if (target === "bootstrap") Dashboard.runPreview(false)
     view = target
     viewArg = argument === undefined || argument === null ? "" : String(argument)
     expanded = ({})
@@ -348,15 +351,35 @@ Panel {
     "compose", "firewall", "login_shell", "hook", "task"]
 
   readonly property var resourceGroups: {
-    var rows = Dashboard.resources.filter(function(row) {
-      return root.showAllResources || ["pending", "unknown", "always"].indexOf(row.state) >= 0
-    })
+    var rows = Dashboard.resources
     var order = kindOrder.slice()
     rows.forEach(function(row) { if (order.indexOf(row.kind) < 0) order.push(row.kind) })
     return order.map(function(kind) {
       var all = Dashboard.resources.filter(function(row) { return row.kind === kind })
       return { kind: kind, total: all.length, items: rows.filter(function(row) { return row.kind === kind }) }
     }).filter(function(group) { return group.items.length > 0 })
+  }
+
+  readonly property var preview: Dashboard.bootstrapPreview
+  readonly property var previewStages: preview ? preview.stages : []
+  readonly property var previewChanges: previewStages.filter(function(stage) { return stage.status === "change" })
+  readonly property var previewRuns: previewStages.filter(function(stage) { return stage.status === "runs" })
+  readonly property var previewSame: previewStages.filter(function(stage) { return stage.status === "same" })
+  readonly property var previewWarnings: preview && preview.warnings ? preview.warnings : []
+  readonly property bool previewHasChanges: previewChanges.length > 0
+  readonly property int previewChangeCount: previewChanges.reduce(function(total, stage) {
+    return total + Math.max(1, stage.changes.length)
+  }, 0)
+  readonly property string previewTitle: !preview
+    ? (Dashboard.previewError !== "" ? strings.t("bootstrap.failed") : strings.t("bootstrap.checking"))
+    : previewHasChanges ? count("bootstrap.changes", previewChangeCount)
+    : strings.t("bootstrap.upToDate")
+  readonly property string previewCaption: {
+    if (!preview) return Dashboard.previewing ? "" : profileLabel
+    var parts = [strings.t("bootstrap.checked").arg(relTime(preview.checked_at))]
+    if (Dashboard.previewing) parts.push(strings.t("bootstrap.refreshing"))
+    else if (Dashboard.previewStale) parts.push(strings.t("bootstrap.stale"))
+    return parts.join(" · ")
   }
 
   readonly property int resourcesMatching: Dashboard.resources.filter(function(row) { return row.state === "ok" }).length
@@ -411,7 +434,6 @@ Panel {
     case "history": return [strings.t("browse.history"), count("browse.checkpoints", history.checkpoints || 0)]
     case "pathHistory": return [baseName(viewArg), strings.t("history.pathCaption").arg(viewArg)]
     case "bootstrap": return [strings.t("browse.bootstrap"), profileLabel]
-    case "bootstrapRun": return [strings.t("run.title"), strings.t("run.caption")]
     case "configs": return [strings.t("browse.config"), strings.t("config.caption")]
     default: return ["", ""]
     }
@@ -465,7 +487,7 @@ Panel {
       var separator = name.indexOf(":")
       var target = separator > 0 ? name.slice(0, separator) : name
       var argument = separator > 0 ? name.slice(separator + 1) : ""
-      var views = ["home", "incoming", "outgoing", "other", "local", "conflicts", "dotfiles", "history", "bootstrap", "bootstrapRun", "configs", "checkpoint", "pathHistory"]
+      var views = ["home", "incoming", "outgoing", "other", "local", "conflicts", "dotfiles", "history", "bootstrap", "configs", "checkpoint", "pathHistory"]
       if (views.indexOf(target) < 0) return
       if (!root.opened) root.controller.show()
       Qt.callLater(function() {
@@ -492,7 +514,7 @@ Panel {
       property alias panelFlick: panelFlick
       property alias viewRoot: viewRoot
       anchors.fill: parent
-      readonly property real headerSpace: header.height + Style.space(root.view === "bootstrapRun" ? 10 : 12)
+      readonly property real headerSpace: header.height + Style.space(12)
       implicitHeight: headerSpace + viewRoot.implicitHeight
 
       onMoveRequested: function(dx, dy) {
@@ -561,7 +583,6 @@ Panel {
           Loader { width: parent.width; active: root.view === "dotfiles"; visible: active; sourceComponent: dotfilesView }
           Loader { width: parent.width; active: root.view === "history" || root.view === "pathHistory"; visible: active; sourceComponent: historyView }
           Loader { width: parent.width; active: root.view === "bootstrap"; visible: active; sourceComponent: bootstrapView }
-          Loader { width: parent.width; active: root.view === "bootstrapRun"; visible: active; sourceComponent: bootstrapRunView }
           Loader { width: parent.width; active: root.view === "configs"; visible: active; sourceComponent: configsView }
         }
       }
@@ -1023,7 +1044,7 @@ Panel {
     id: bootstrapView
 
     Column {
-      spacing: Style.space(12)
+      spacing: Style.space(14)
 
       Row {
         width: parent.width
@@ -1033,8 +1054,8 @@ Panel {
           id: bootstrapGlyph
           textFormat: Text.PlainText
           anchors.verticalCenter: parent.verticalCenter
-          text: Dashboard.bootstrapPending > 0 ? "󰏗" : "󰗠"
-          color: Dashboard.bootstrapPending > 0 ? root.accent : root.foreground
+          text: root.previewHasChanges ? "󰏗" : root.preview ? "󰗠" : "󰑐"
+          color: root.previewHasChanges ? root.accent : root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.display
         }
@@ -1047,34 +1068,134 @@ Panel {
           Text {
             textFormat: Text.PlainText
             width: parent.width
-            text: Dashboard.bootstrapPending > 0 ? root.count("bootstrap.pending", Dashboard.bootstrapPending)
-              : root.count("bootstrap.allMatch", root.resourcesMatching + root.resourcesOnDemand)
+            text: root.previewTitle
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.title
             font.bold: true
             wrapMode: Text.Wrap
           }
-          Text {
-            textFormat: Text.PlainText
+          Row {
             width: parent.width
-            text: [root.resourcesOnDemand > 0 ? root.count("bootstrap.onDemand", root.resourcesOnDemand) : "",
-              root.resourcesAlways > 0 ? root.count("bootstrap.always", root.resourcesAlways) : ""]
-              .filter(function(part) { return part !== "" }).join(" · ")
-            visible: text !== ""
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.Wrap
+            spacing: Style.space(6)
+
+            Text {
+              id: checkingSpinner
+              textFormat: Text.PlainText
+              visible: Dashboard.previewing
+              text: "󰑐"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              RotationAnimation on rotation {
+                from: 0; to: 360; loops: Animation.Infinite
+                duration: Style.duration(900)
+                running: checkingSpinner.visible && !Style.reduceMotion
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width - (checkingSpinner.visible ? checkingSpinner.width + parent.spacing : 0)
+              text: root.previewCaption
+              visible: text !== ""
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
           }
         }
       }
 
+      Row {
+        visible: root.preview !== null
+        width: parent.width
+        spacing: Style.space(8)
+
+        StatChip {
+          width: (parent.width - parent.spacing * 2) / 3
+          icon: "󰐕"; value: root.previewChangeCount; label: strings.t("bootstrap.statChange")
+          tint: root.previewChangeCount > 0 ? root.accent : root.dim
+        }
+        StatChip {
+          width: (parent.width - parent.spacing * 2) / 3
+          icon: "󰑐"; value: root.previewRuns.length; label: strings.t("bootstrap.statRuns")
+          tint: root.previewRuns.length > 0 ? root.foreground : root.dim
+        }
+        StatChip {
+          width: (parent.width - parent.spacing * 2) / 3
+          icon: "󰄬"; value: root.previewSame.length; label: strings.t("bootstrap.statSame")
+          tint: root.dim
+        }
+      }
+
       Notice {
-        visible: Dashboard.declarationsChanged
+        visible: Dashboard.previewError !== ""
+        icon: "󰀨"
+        tint: root.urgent
+        textColor: root.urgent
+        text: Dashboard.previewError
+      }
+
+      Notice {
+        visible: Dashboard.declarationsChanged && !root.previewHasChanges
         icon: "󰋽"
-        tint: root.foreground
+        tint: root.dim
+        textColor: root.dim
         text: strings.t("bootstrap.declarations")
+      }
+
+      Section {
+        visible: root.previewChanges.length > 0
+        title: strings.t("bootstrap.willChange")
+        spacing: Style.space(8)
+
+        Repeater {
+          model: root.previewChanges
+          PreviewStage { required property var modelData; stage: modelData }
+        }
+      }
+
+      Section {
+        visible: root.previewRuns.length > 0
+        title: strings.t("bootstrap.runsSection")
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width
+          text: strings.t("bootstrap.runsCaption")
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.Wrap
+        }
+
+        Repeater {
+          model: root.previewRuns
+          PreviewStage { required property var modelData; stage: modelData }
+        }
+      }
+
+      Section {
+        visible: root.previewSame.length > 0
+        title: strings.t("bootstrap.unchanged")
+        spacing: Style.space(2)
+
+        Repeater {
+          model: root.previewSame
+          SameRow { required property var modelData; stage: modelData }
+        }
+      }
+
+      Section {
+        visible: root.previewWarnings.length > 0
+        title: strings.t("bootstrap.warnings")
+
+        Repeater {
+          model: root.previewWarnings
+          Notice { required property var modelData; icon: "󰀦"; tint: root.urgent; textColor: root.dim; text: modelData }
+        }
       }
 
       ToggleRow {
@@ -1085,12 +1206,11 @@ Panel {
       }
 
       Repeater {
-        model: root.resourceGroups
+        model: root.showAllResources ? root.resourceGroups : []
 
         Section {
           required property var modelData
-          title: root.kindLabel(modelData.kind) + " · " + (root.showAllResources ? root.n(modelData.total)
-            : strings.t("bootstrap.ofTotal").arg(root.n(modelData.items.length)).arg(root.n(modelData.total)))
+          title: root.kindLabel(modelData.kind) + " · " + root.n(modelData.total)
           spacing: Style.space(2)
 
           Repeater {
@@ -1102,82 +1222,7 @@ Panel {
 
       PanelSeparator { foreground: root.foreground }
 
-      Row {
-        anchors.right: parent.right
-        spacing: Style.space(8)
-
-        ActionButton {
-          primary: true
-          iconText: "󰆍"
-          text: strings.t("action.previewRun")
-          onClicked: root.go("bootstrapRun")
-        }
-      }
-    }
-  }
-
-  Component {
-    id: bootstrapRunView
-
-    Column {
-      spacing: Style.space(10)
-
-      LoadingRow { visible: Dashboard.reviewing; text: strings.t("run.loading") }
-
       Notice {
-        visible: Dashboard.reviewError !== ""
-        icon: "󰀨"
-        tint: root.urgent
-        textColor: root.urgent
-        text: Dashboard.reviewError
-      }
-
-      Column {
-        width: parent.width
-        spacing: Style.space(3)
-
-        Repeater {
-          model: root.review && root.review.log ? root.review.log : []
-
-          Item {
-            required property var modelData
-            required property int index
-            width: parent.width
-            implicitHeight: lineText.implicitHeight + (modelData.t === "stage" && index > 0 ? Style.space(8) : 0)
-
-            Text {
-              textFormat: Text.PlainText
-              y: lineText.y
-              visible: modelData.t !== "stage"
-              width: Style.space(18)
-              text: modelData.t === "ok" ? "󰄬" : modelData.t === "run" ? "$" : modelData.t === "script" ? "" : "·"
-              color: modelData.t === "run" ? root.accent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Text {
-              id: lineText
-              textFormat: Text.PlainText
-              y: parent.height - implicitHeight
-              x: modelData.t === "stage" ? 0 : Style.space(18)
-              width: parent.width - x
-              text: modelData.t === "stage" ? modelData.s.toUpperCase() : modelData.s
-              color: modelData.t === "stage" || modelData.t === "ok" || modelData.t === "script" ? root.dim : root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: modelData.t === "stage" ? Style.font.caption : Style.font.bodySmall
-              font.bold: modelData.t === "stage"
-              font.letterSpacing: modelData.t === "stage" ? 1.2 : 0
-              wrapMode: Text.WrapAnywhere
-            }
-          }
-        }
-      }
-
-      PanelSeparator { visible: root.review !== null; foreground: root.foreground }
-
-      Notice {
-        visible: root.review !== null
         icon: "󰋽"
         tint: root.dim
         textColor: root.dim
@@ -1185,9 +1230,15 @@ Panel {
       }
 
       Row {
-        visible: root.review !== null
         anchors.right: parent.right
+        spacing: Style.space(8)
 
+        ActionButton {
+          iconText: "󰑐"
+          text: strings.t("action.checkAgain")
+          enabled: !Dashboard.previewing && Dashboard.acting === ""
+          onClicked: Dashboard.runPreview(true)
+        }
         ActionButton {
           primary: true
           iconText: "󰆍"
@@ -1805,6 +1856,210 @@ Panel {
         fontFamily: root.fontFamily
         Layout.alignment: Qt.AlignVCenter
         onClicked: Dashboard.dismissAction()
+      }
+    }
+  }
+
+  component StatChip: BorderSurface {
+    id: statChip
+    property string icon: ""
+    property int value: 0
+    property string label: ""
+    property color tint: root.foreground
+    implicitHeight: statColumn.implicitHeight + Style.space(14)
+    color: Util.alpha(tint, value > 0 && tint !== root.dim ? 0.08 : 0.03)
+    borderSpec: Border.flat(Util.alpha(tint, 0.3), 1)
+    radius: Style.cornerRadius
+
+    Column {
+      id: statColumn
+      anchors.verticalCenter: parent.verticalCenter
+      x: Style.space(10)
+      width: parent.width - Style.space(20)
+      spacing: Style.space(1)
+
+      Text {
+        textFormat: Text.PlainText
+        text: statChip.icon + "  " + root.n(statChip.value)
+        color: statChip.value > 0 ? statChip.tint : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.title
+        font.bold: true
+      }
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        text: statChip.label
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+    }
+  }
+
+  // One bootstrap step that will change something or runs every time.
+  component PreviewStage: BorderSurface {
+    id: previewStage
+    property var stage: null
+    readonly property bool changing: stage && stage.status === "change"
+    readonly property color tint: changing ? root.accent : root.foreground
+    width: parent ? parent.width : 0
+    implicitHeight: stageColumn.implicitHeight + Style.space(16)
+    color: Util.alpha(tint, changing ? 0.06 : 0.03)
+    borderSpec: Border.flat(Util.alpha(tint, changing ? 0.35 : 0.15), 1)
+    radius: Style.cornerRadius
+
+    Column {
+      id: stageColumn
+      x: Style.space(12)
+      y: Style.space(8)
+      width: parent.width - Style.space(24)
+      spacing: Style.space(6)
+
+      Row {
+        width: parent.width
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          text: previewStage.changing ? "󰏗" : "󰑐"
+          color: previewStage.tint
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width - Style.space(30)
+          text: previewStage.stage ? previewStage.stage.title : ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          elide: Text.ElideRight
+        }
+      }
+
+      Repeater {
+        model: previewStage.stage ? previewStage.stage.changes : []
+
+        Row {
+          required property var modelData
+          width: stageColumn.width
+          spacing: Style.space(8)
+
+          Text {
+            textFormat: Text.PlainText
+            text: "+"
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width - Style.space(20)
+            text: modelData
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WrapAnywhere
+          }
+        }
+      }
+
+      Repeater {
+        model: previewStage.stage ? previewStage.stage.notes : []
+        Text {
+          required property var modelData
+          textFormat: Text.PlainText
+          width: stageColumn.width
+          text: modelData
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.Wrap
+        }
+      }
+
+      Repeater {
+        model: previewStage.stage ? previewStage.stage.commands : []
+
+        Rectangle {
+          id: commandBox
+          required property var modelData
+          readonly property var lines: String(modelData).split("\n")
+          readonly property int shown: 6
+          width: stageColumn.width
+          implicitHeight: commandText.implicitHeight + Style.space(10)
+          radius: Style.cornerRadius
+          color: Util.alpha(root.foreground, 0.05)
+
+          Text {
+            id: commandText
+            textFormat: Text.PlainText
+            x: Style.space(8)
+            y: Style.space(5)
+            width: parent.width - Style.space(16)
+            text: "$ " + commandBox.lines.slice(0, commandBox.shown).join("\n  ")
+              + (commandBox.lines.length > commandBox.shown
+                ? "\n  " + root.count("bootstrap.moreLines", commandBox.lines.length - commandBox.shown) : "")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WrapAnywhere
+          }
+        }
+      }
+    }
+  }
+
+  // A step with nothing to do, as one quiet line.
+  component SameRow: Item {
+    id: sameRow
+    property var stage: null
+    width: parent ? parent.width : 0
+    implicitHeight: sameLayout.implicitHeight + Style.space(6)
+
+    RowLayout {
+      id: sameLayout
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(10)
+
+      Text {
+        textFormat: Text.PlainText
+        text: "󰄬"
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        Layout.preferredWidth: Style.space(18)
+        horizontalAlignment: Text.AlignHCenter
+        Layout.alignment: Qt.AlignTop
+      }
+      Text {
+        textFormat: Text.PlainText
+        text: sameRow.stage ? sameRow.stage.title : ""
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        Layout.preferredWidth: Style.space(130)
+        Layout.alignment: Qt.AlignTop
+        elide: Text.ElideRight
+      }
+      Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignTop
+        text: sameRow.stage && sameRow.stage.same.length > 0 ? sameRow.stage.same.join("\n")
+          : strings.t("bootstrap.nothing")
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        wrapMode: Text.Wrap
       }
     }
   }

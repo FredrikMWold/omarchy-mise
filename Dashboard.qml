@@ -22,12 +22,19 @@ Item {
   property var reviewData: null
   property string reviewError: ""
 
+  // Bootstrap dry runs are cached by the adapter and re-run in the background
+  // whenever the snapshot's fingerprint (plan, status, config) moves on.
+  property var freshPreview: null
+  property string previewError: ""
+  property string failedFingerprint: ""
+
   property string acting: ""
   property var actionResult: null
   property string dismissedAt: ""
 
   readonly property bool busy: stateProcess.running
   readonly property bool reviewing: reviewProcess.running
+  readonly property bool previewing: previewProcess.running
   readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("mise_dashboard.py")).replace(/^file:\/\//, ""))
 
   readonly property var history: snapshot && snapshot.history ? snapshot.history : ({})
@@ -43,6 +50,16 @@ Item {
   readonly property int bootstrapPending: resources.filter(function(row) {
     return row.state === "pending" || row.state === "unknown"
   }).length
+  readonly property string previewFingerprint: snapshot && snapshot.preview_fingerprint ? snapshot.preview_fingerprint : ""
+  readonly property var bootstrapPreview: {
+    var candidates = [freshPreview, snapshot ? snapshot.bootstrap_preview : null].filter(function(item) {
+      return !!item && !!item.stages
+    })
+    candidates.sort(function(a, b) { return new Date(b.checked_at).getTime() - new Date(a.checked_at).getTime() })
+    return candidates.length > 0 ? candidates[0] : null
+  }
+  readonly property bool previewStale: !bootstrapPreview || previewFingerprint === ""
+    || bootstrapPreview.fingerprint !== previewFingerprint
   readonly property bool declarationsChanged: sync.declarations_changed === true
   readonly property var syncProblems: [sync.last_error, sync.application_failure, sync.validation_error, history.unavailable]
     .filter(function(value) { return !!value }).map(function(value) {
@@ -121,6 +138,16 @@ Item {
     terminalProcess.running = true
   }
 
+  function runPreview(force) {
+    if (previewProcess.running || acting !== "") return
+    if (!force && (!previewStale || previewFingerprint === "" || previewFingerprint === failedFingerprint)) return
+    if (recentAction && recentAction.state === "running") return
+    previewError = ""
+    previewProcess.fingerprint = previewFingerprint
+    previewProcess.command = ["python3", script, "preview"]
+    previewProcess.running = true
+  }
+
   function dismissAction() { if (recentAction) dismissedAt = recentAction.at }
 
 
@@ -142,6 +169,7 @@ Item {
         root.snapshot = data
         root.errorMessage = ""
         if (stateProcess.request === "fetch") root.fetchError = data.fetch_error || ""
+        Qt.callLater(function() { root.runPreview(false) })
       } catch (error) {
         root.errorMessage = String(error.message || error)
       }
@@ -165,6 +193,23 @@ Item {
         root.reviewData = root.parse(reviewProcess.output)
       } catch (error) {
         root.reviewError = String(error.message || error)
+      }
+    }
+  }
+
+  Process {
+    id: previewProcess
+    property string fingerprint: ""
+    property string output: ""
+    stdout: StdioCollector { onStreamFinished: previewProcess.output = text }
+    stderr: StdioCollector {}
+    onExited: function(code) {
+      try {
+        root.freshPreview = root.parse(previewProcess.output)
+        root.failedFingerprint = ""
+      } catch (error) {
+        root.previewError = String(error.message || error)
+        root.failedFingerprint = previewProcess.fingerprint
       }
     }
   }
@@ -207,7 +252,7 @@ Item {
     function refresh(): void { root.refresh() }
     function fetch(): void { root.fetch() }
     function state(): string {
-      return JSON.stringify({ busy: root.busy, severity: root.severity,
+      return JSON.stringify({ busy: root.busy, previewing: root.previewing, previewStale: root.previewStale, severity: root.severity,
         reviewCount: root.reviewCount, problems: root.problems, acting: root.acting,
         profiles: root.snapshot ? root.snapshot.profiles : null })
     }

@@ -180,7 +180,6 @@
   "action.undo": "Undo",
   "action.reviewConflicts": "Review conflicts",
   "action.reviewIncoming": "Review incoming",
-  "action.previewRun": "Preview run",
   "action.runTerminal": "Run in terminal",
   "confirm.pull": {
     "one": "Write %1 incoming change to this machine?",
@@ -250,9 +249,8 @@
     "other": "%1 steps run every time"
   },
   "bootstrap.declarations": "Your config changed since the last bootstrap. Nothing differs, but running it again re-runs hooks and the bootstrap task.",
-  "bootstrap.showAll": "Show matching resources",
-  "bootstrap.showAllCaption": "Off shows only what would change or always runs",
-  "bootstrap.ofTotal": "%1 of %2",
+  "bootstrap.showAll": "Show declared resources",
+  "bootstrap.showAllCaption": "Every package, tool, and service from your config with its current state",
   "kind.package": "Packages",
   "kind.tool": "Tools",
   "kind.repo": "Repositories",
@@ -269,10 +267,7 @@
   "resource.always": "Runs every bootstrap",
   "resource.onDemand": "Installs on first use",
   "resource.change": "%1 → %2",
-  "run.title": "Bootstrap preview",
-  "run.caption": "Dry run · nothing was changed",
-  "run.loading": "Running a dry run…",
-  "run.terminalNote": "Bootstrap can install packages and ask for your password, so it runs in a terminal. It shows a fresh preview and asks before changing anything.",
+  "run.terminalNote": "Bootstrap runs in a terminal because it may ask for your password. It checks once more and asks before changing anything.",
   "config.caption": "What mise loaded on this machine, highest precedence first",
   "config.settingsOnly": "Settings only",
   "config.count.tool": {
@@ -314,5 +309,29 @@
   "mode.fetch-onlyEvery": "Fetches every %1",
   "mode.syncEvery": "Syncs every %1",
   "dotfiles.open": "Open in editor (Enter)",
-  "dotfiles.history": "History (→)"
+  "dotfiles.history": "History (→)",
+  "bootstrap.checking": "Checking what bootstrap would do…",
+  "bootstrap.failed": "Could not preview bootstrap",
+  "bootstrap.changes": {
+    "one": "%1 change to apply",
+    "other": "%1 changes to apply"
+  },
+  "bootstrap.upToDate": "Everything is in place",
+  "bootstrap.checked": "Checked %1",
+  "bootstrap.refreshing": "checking again…",
+  "bootstrap.stale": "something changed, checking again soon",
+  "bootstrap.statChange": "To change",
+  "bootstrap.statRuns": "Runs every time",
+  "bootstrap.statSame": "Already in place",
+  "bootstrap.willChange": "Will change",
+  "bootstrap.runsSection": "Runs every time",
+  "bootstrap.runsCaption": "Hooks and tasks run on every bootstrap, even when nothing else changes.",
+  "bootstrap.unchanged": "Already in place",
+  "bootstrap.nothing": "Nothing to do",
+  "bootstrap.moreLines": {
+    "one": "… %1 more line",
+    "other": "… %1 more lines"
+  },
+  "bootstrap.warnings": "Warnings from mise",
+  "action.checkAgain": "Check again"
 }

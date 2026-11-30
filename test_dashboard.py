@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from mise_dashboard import (Client, DashboardError, MAX_OUTPUT, conflict_entries, parse_log,
+from mise_dashboard import (Client, DashboardError, MAX_OUTPUT, conflict_entries, parse_log, parse_preview,
                             parse_patch, run, sanitize)
 
 SCRIPT = Path(__file__).with_name("mise_dashboard.py")
@@ -249,6 +249,38 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaises(DashboardError):
             client.act("rm", None)
 
+    def test_bootstrap_preview_groups_changes_reruns_and_unchanged_stages(self):
+        preview = parse_preview(
+            "mise WARN  odd config\nmise bootstrap: package plugins\nmise WARN  Plugin a already installed\n"
+            "mise WARN  Use --force to install anyway\nmise bootstrap: system packages\n"
+            "mise pacman: 1 package(s) already installed\nmise bootstrap: tools\n"
+            "mise aqua:x/rg@13 \u21e2 would install\nmise [omarchy-plugin] would update a.b\n"
+            "mise bootstrap: post-tools hooks\n"
+            "sh -o errexit -c 'set -eu\necho hi'\nmise bootstrap: running `bootstrap` task\n[bootstrap] $ echo t\n")
+        stages = {stage["title"]: stage for stage in preview["stages"]}
+        self.assertEqual(list(stages), ["Package plugins", "System packages", "Tools",
+                                        "Post-tools hooks", "Bootstrap task"])
+        self.assertEqual(stages["Package plugins"]["same"], ["1 plugin already installed"])
+        self.assertEqual(stages["System packages"]["same"], ["Pacman: 1 package already installed"])
+        self.assertEqual((stages["Tools"]["status"], stages["Tools"]["changes"]), ("change", ["Install aqua:x/rg@13", "Update a.b · omarchy-plugin"]))
+        self.assertEqual(stages["Post-tools hooks"]["commands"], ["set -eu\necho hi"])
+        self.assertEqual(stages["Bootstrap task"]["status"], "runs")
+        self.assertEqual(preview["totals"], {"change": 1, "runs": 2, "same": 2, "items": 2})
+        self.assertEqual(preview["warnings"], ["odd config"])
+
+    def test_bootstrap_preview_cache_is_keyed_on_plan_and_config(self):
+        client = Client()
+        with tempfile.TemporaryDirectory() as directory:
+            client.state_dir = Path(directory)
+            with patch.object(client, "json", return_value={}), \
+                    patch.object(client, "call", return_value=("mise bootstrap: tools\n", "")):
+                cached = client.preview()
+            self.assertEqual(client.cached_preview(), cached)
+            self.assertEqual(cached["fingerprint"], client.fingerprint({}, {}, {}))
+            self.assertNotEqual(cached["fingerprint"], client.fingerprint({}, {"summary": {"create": 1}}, {}))
+            client.config_digest.update(b"edited config")
+            self.assertNotEqual(cached["fingerprint"], client.fingerprint({}, {}, {}))
+
     def test_bootstrap_requires_terminal_and_cancel_runs_nothing(self):
         client = Client()
         with patch("sys.stdin", io.StringIO("y\n")), self.assertRaisesRegex(DashboardError, "terminal"):
@@ -261,7 +293,10 @@ class SafetyTests(unittest.TestCase):
 
     def test_bootstrap_preview_and_apply_skip_dirty_checkouts(self):
         client = Client()
+        client.state_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, client.state_dir)
         with patch.object(client, "call", return_value=("", "")) as preview, \
+                patch.object(client, "json", return_value={}), \
                 patch.object(client, "operation_lock", return_value=contextlib.nullcontext()), \
                 patch.object(client, "record_action"), patch.object(client, "notify_shell"), \
                 patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=["y", ""]), \

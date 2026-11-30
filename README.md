@@ -19,9 +19,13 @@ labelled with the scope it came from, so the same plugin works on any machine.
 - **Sync:** origin, branch, mise's sync mode, last pull and publish, and
   automatic capture.
 - **Browse:** tracked dotfiles by scope (click to open in your Omarchy default
-  editor, or view a file's history), bootstrap
-  resources grouped by kind, the checkpoint history with diffs, and the config
-  files mise loaded.
+  editor, or view a file's history), the bootstrap preview, the checkpoint
+  history with diffs, and the config files mise loaded.
+- **Bootstrap preview:** what `mise bootstrap` would change, which hooks and
+  tasks run every time, and which steps are already in place. The dry run is
+  re-run in the background whenever the bootstrap plan, status, dotfiles, or
+  config change, and cached in `~/.local/state/omarchy-mise/bootstrap-preview.json`,
+  so the page opens instantly.
 
 ## Actions
 
@@ -52,7 +56,7 @@ omarchy-shell fredrik.mise.view open incoming
 ```
 
 Views: `home`, `incoming`, `outgoing`, `conflicts`, `local`, `other`,
-`dotfiles`, `history`, `bootstrap`, `bootstrapRun`, `configs`,
+`dotfiles`, `history`, `bootstrap` (`bootstrapRun` is an alias), `configs`,
 `checkpoint:<id>`, `pathHistory:<~/path>`.
 
 ## Development

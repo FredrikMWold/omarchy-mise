@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -228,6 +229,107 @@ def parse_log(text):
     return lines
 
 
+PREVIEW_VERSION = 1
+CHANGE = re.compile(r"\[dry-run\]|\bdry run\b.*\bwould\b|\bwould (install|update|remove|start|stop|enable|"
+                    r"disable|create|clone|link|apply|set|restart|change|delete|write|uninstall)\b", re.I)
+SAME = re.compile(r"\balready\b|\ball (files|tools|edits) are\b|\bno changes\b|\bup to date\b|"
+                  r"\bnothing to (do|change)\b|\bwould keep\b|\bnot checked: dry run\b", re.I)
+RUNS = re.compile(r"\bhook|\btask\b", re.I)
+
+
+def plural(text):
+    """Turn mise's `3 package(s)` into `3 packages` / `1 package`."""
+    return re.sub(r"\b(\d+) (\w+)\(s\)",
+                  lambda m: f"{m.group(1)} {m.group(2)}{'' if m.group(1) == '1' else 's'}", text)
+
+
+def parse_preview(text):
+    """Group a `mise bootstrap --dry-run` log into stages a person can scan.
+
+    Each stage is `change` (something would be installed or updated), `runs`
+    (hooks and tasks that execute on every bootstrap), or `same`.
+    """
+    stages = []
+    warnings = []
+    current = None
+    plugins = 0
+
+    def stage(title):
+        nonlocal current, plugins
+        finish()
+        current = {"title": title, "status": "same", "changes": [], "same": [], "commands": [], "notes": []}
+        stages.append(current)
+        plugins = 0
+
+    def finish():
+        if current is not None and plugins:
+            current["same"].insert(0, f"{plugins} plugin{'' if plugins == 1 else 's'} already installed")
+
+    for line in parse_log(text):
+        kind, body = line["t"], line["s"]
+        if kind == "stage":
+            title = re.sub(r"^running (.+)$", r"\1", body)
+            stage(title[:1].upper() + title[1:])
+            continue
+        if current is None:
+            stage("Preparing")
+        if kind in ("run", "script"):
+            if kind == "script" and current["commands"] and current.get("_open"):
+                current["commands"][-1] += "\n" + body
+            else:
+                current["commands"].append(body)
+            current["_open"] = kind == "script"
+            continue
+        current["_open"] = False
+        warning = re.match(r"^(?:mise\s+)?WARN\s+", body)
+        body = re.sub(r"^(?:mise\s+)?(?:WARN|INFO)\s+", "", body).strip()
+        if re.search(r"use --force", body, re.I):
+            continue
+        if re.fullmatch(r"Plugin \S+ already installed", body):
+            plugins += 1
+            continue
+        if warning:
+            if body not in warnings:
+                warnings.append(body)
+            continue
+        source = re.match(r"\[([^\]]+)\]\s+would (\w+)\s+(.+)$", body)
+        if source:
+            current["changes"].append(f"{source.group(2).capitalize()} {source.group(3)} · {source.group(1)}")
+            continue
+        arrow = re.match(r"(.+?)\s*⇢\s*would (\w+)\s*(.*)$", body)
+        if arrow:
+            body = f"{arrow.group(2).capitalize()} {arrow.group(1)} {arrow.group(3)}".strip()
+            current["changes"].append(body)
+            continue
+        body = plural(re.sub(r"^\[dry-run\]\s*", "", body)).strip()
+        label = re.match(r"([\w .-]+?):\s+(.+)$", body)
+        if label and label.group(1).split()[-1].rstrip("s") in label.group(2):
+            body = label.group(2)[:1].upper() + label.group(2)[1:]
+        if CHANGE.search(line["s"]) and not SAME.search(body):
+            current["changes"].append(re.sub(r"^\s*dry run\s*-\s*", "", body, flags=re.I))
+        elif kind == "ok" or SAME.search(body):
+            current["same"].append(re.sub(r"^\s*dry run\s*-\s*", "", body, flags=re.I))
+        else:
+            current["notes"].append(body)
+    finish()
+    stages = [item for item in stages if item["title"] != "Preparing"
+              or any(item[key] for key in ("changes", "same", "commands", "notes"))]
+    for item in stages:
+        item.pop("_open", None)
+        for key in ("changes", "same", "notes"):
+            item[key] = [text[:1].upper() + text[1:] for text in item[key]]
+        item["changes"] = item["changes"][:200]
+        item["commands"] = item["commands"][:50]
+        if item["changes"]:
+            item["status"] = "change"
+        elif item["commands"] or (RUNS.search(item["title"]) and item["notes"]):
+            item["status"] = "runs"
+    totals = {status: sum(1 for item in stages if item["status"] == status)
+              for status in ("change", "runs", "same")}
+    totals["items"] = sum(len(item["changes"]) for item in stages)
+    return {"stages": stages, "totals": totals, "warnings": warnings[:20]}
+
+
 class Client:
     def __init__(self):
         self.home = Path.home()
@@ -236,6 +338,7 @@ class Client:
         self.command = ["mise", "-C", str(self.home)]
         self.active_profiles = []
         self.lazy_tools = set()
+        self.config_digest = hashlib.sha256()
         # Package-managed defaults (Omarchy's /etc/mise/conf.d) load for precedence but stay hidden.
         self.system_dirs = ("/etc/",)
         self.state_dir = Path(self.env.get("XDG_STATE_HOME", self.home / ".local/state")) / "omarchy-mise"
@@ -288,6 +391,7 @@ class Client:
     # Configuration and bootstrap ------------------------------------------------
 
     def sources(self):
+        self.config_digest = hashlib.sha256()
         entries = rows(self.json("config", "ls", "--json"), "config")
         declarations = {}
         configs = []
@@ -296,8 +400,9 @@ class Client:
             path = Path(entry["path"])
             if path.stat().st_size > MAX_OUTPUT:
                 raise DashboardError(f"Config too large: {path}")
-            with path.open("rb") as stream:
-                config = tomllib.load(stream)
+            raw = path.read_bytes()
+            self.config_digest.update(str(path).encode() + b"\0" + raw + b"\0")
+            config = tomllib.loads(raw.decode())
             scope = self.scope(str(path))
             if scope not in ("common", "local", "system") and scope not in self.active_profiles:
                 self.active_profiles.append(scope)
@@ -615,6 +720,9 @@ class Client:
             data["changes"] = collect("Origin comparison", lambda: self.sync_changes(history))
         status = collect("Bootstrap status", lambda: self.json("bootstrap", "status", "--json"))
         plan = collect("Bootstrap plan", lambda: self.json("bootstrap", "plan", "--json"))
+        if status is not None and plan is not None and dot is not None and source_data:
+            data["preview_fingerprint"] = self.fingerprint(status, plan, dot)
+            data["bootstrap_preview"] = collect("Bootstrap preview", self.cached_preview)
         if status is not None and plan is not None:
             result = collect("Bootstrap resources", lambda: self.bootstrap_rows(status, plan, declarations))
             if result is not None:
@@ -637,6 +745,39 @@ class Client:
                 return json.loads(result_path.read_text())
             data["last_action"] = collect("Last action", read_result)
         return data
+
+    # Bootstrap preview cache -------------------------------------------------------
+
+    def fingerprint(self, status, plan, dot):
+        """Everything a dry run depends on; a change means the cached preview is stale."""
+        digest = self.config_digest.copy()
+        files = {key: dot.get(key) for key in ("files", "edits", "orphaned")}
+        payload = [PREVIEW_VERSION, sorted(self.active_profiles), status, plan, files]
+        digest.update(json.dumps(payload, sort_keys=True).encode())
+        return digest.hexdigest()
+
+    def cached_preview(self):
+        path = self.state_dir / "bootstrap-preview.json"
+        if not path.exists():
+            return None
+        if path.stat().st_size > MAX_OUTPUT:
+            raise DashboardError("Cached bootstrap preview is too large")
+        return json.loads(path.read_text())
+
+    def preview(self):
+        """Run a fresh dry run and cache it under the current fingerprint."""
+        fingerprint = self.fingerprint(self.json("bootstrap", "status", "--json"),
+                                       self.json("bootstrap", "plan", "--json"),
+                                       self.json("dot", "status", "--json"))
+        output, _ = self.call("bootstrap", "--skip-dirty", "--dry-run", timeout=180, merge=True)
+        result = dict(parse_preview(output), fingerprint=fingerprint,
+                      checked_at=datetime.datetime.now().astimezone().isoformat())
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = self.state_dir / f"bootstrap-preview.{os.getpid()}.tmp"
+        with open(temporary, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+            json.dump(result, stream)
+        temporary.replace(self.state_dir / "bootstrap-preview.json")
+        return result
 
     def checkpoints(self, path=None, limit=30):
         args = ["dot", "history", "--json", "--limit", str(limit)]
@@ -733,8 +874,7 @@ class Client:
         elif kind == "path-history":
             return {"kind": kind, "checkpoints": self.checkpoints(argument, 50)}
         elif kind == "bootstrap":
-            output, _ = self.call("bootstrap", "--skip-dirty", "--dry-run", timeout=180, merge=True)
-            return {"kind": kind, "log": parse_log(output)}
+            return dict(self.preview(), kind=kind)
         else:
             raise DashboardError("Unknown review")
         return dict(parse_patch(text, self.repo_display), kind=kind)
@@ -825,9 +965,17 @@ class Client:
         print(f"{bold}mise bootstrap{reset} {dim}(common + {', '.join(self.active_profiles) or 'no profile'}){reset}\n")
         print(f"{dim}Fresh preview:{reset}")
         output, _ = self.call("bootstrap", "--skip-dirty", "--dry-run", timeout=180, merge=True)
-        for line in parse_log(output):
-            prefix = {"stage": "\n▸ ", "ok": "  ✓ ", "run": "  $ "}.get(line["t"], "  · ")
-            print(prefix + line["s"])
+        for stage in parse_preview(output)["stages"]:
+            mark = {"change": "●", "runs": "↻", "same": "✓"}[stage["status"]]
+            print(f"\n{bold}{mark} {stage['title']}{reset}")
+            for text in stage["changes"]:
+                print(f"    + {text}")
+            for text in stage["commands"]:
+                print("    $ " + text.replace("\n", "\n      "))
+            for text in stage["notes"]:
+                print(f"    · {text}")
+            for text in stage["same"]:
+                print(f"    {dim}{text}{reset}")
         print(f"\n{dim}Bootstrap may install packages, change services, and run hooks and tasks.{reset}")
         if input("Run it now? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Cancelled; nothing was run.")
@@ -845,7 +993,7 @@ class Client:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("snapshot", "fetch", "review", "act", "terminal"))
+    parser.add_argument("command", choices=("snapshot", "fetch", "review", "act", "terminal", "preview"))
     parser.add_argument("kind", nargs="?")
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args()
@@ -854,7 +1002,10 @@ def main():
         if args.command == "terminal":
             client.sources()
             return client.terminal(args.kind)
-        if args.command == "review":
+        if args.command == "preview":
+            client.sources()
+            data = client.preview()
+        elif args.command == "review":
             client.sources()
             data = client.review(args.kind, args.argument)
         elif args.command == "act":
