@@ -398,16 +398,23 @@ Panel {
     }
   }
 
-  readonly property var reviewHeading: {
-    var titles = {
-      incoming: [strings.t("review.incoming"), strings.t("review.incomingCaption").arg(relTime(sync.last_fetch))],
-      outgoing: [strings.t("review.outgoing"), strings.t("review.outgoingCaption").arg(shortOrigin(sync.origin))],
-      other: [strings.t("review.other"), strings.t("review.otherCaption")],
-      local: [strings.t("review.local"), strings.t("review.localCaption")],
-      conflicts: [strings.t("review.conflicts"), strings.t("review.conflictsCaption")],
-      checkpoint: [strings.t("review.checkpoint").arg(viewArg.split(" ")[0]), checkpointCaption]
+  readonly property var viewHeading: {
+    switch (view) {
+    case "incoming": return [strings.t("review.incoming"), strings.t("review.incomingCaption").arg(relTime(sync.last_fetch))]
+    case "outgoing": return [strings.t("review.outgoing"), strings.t("review.outgoingCaption").arg(shortOrigin(sync.origin))]
+    case "other": return [strings.t("review.other"), strings.t("review.otherCaption")]
+    case "local": return [strings.t("review.local"), strings.t("review.localCaption")]
+    case "conflicts": return [strings.t("review.conflicts"), strings.t("review.conflictsCaption")]
+    case "checkpoint": return [strings.t("review.checkpoint").arg(viewArg.split(" ")[0]), checkpointCaption]
+    case "dotfiles": return [strings.t("browse.dotfiles"), count("browse.dotfilesCount", snapshot ? snapshot.dotfiles.length : 0)
+      + " · " + count("dotfiles.caption", history.tracked_files || 0)]
+    case "history": return [strings.t("browse.history"), count("browse.checkpoints", history.checkpoints || 0)]
+    case "pathHistory": return [baseName(viewArg), strings.t("history.pathCaption").arg(viewArg)]
+    case "bootstrap": return [strings.t("browse.bootstrap"), profileLabel]
+    case "bootstrapRun": return [strings.t("run.title"), strings.t("run.caption")]
+    case "configs": return [strings.t("browse.config"), strings.t("config.caption")]
+    default: return ["", ""]
     }
-    return titles[view] || ["", ""]
   }
 
   readonly property string checkpointCaption: {
@@ -485,7 +492,8 @@ Panel {
       property alias panelFlick: panelFlick
       property alias viewRoot: viewRoot
       anchors.fill: parent
-      implicitHeight: viewRoot.implicitHeight
+      readonly property real headerSpace: header.height + Style.space(root.view === "bootstrapRun" ? 10 : 12)
+      implicitHeight: headerSpace + viewRoot.implicitHeight
 
       onMoveRequested: function(dx, dy) {
         if (root.confirmOpen) {
@@ -517,20 +525,31 @@ Panel {
         if (text === "r" || text === "R") Dashboard.fetch()
       }
 
+      Loader {
+        id: header
+        width: parent.width
+        sourceComponent: root.view === "home" ? homeHeader : pageHeader
+      }
+
       Flickable {
         id: panelFlick
         anchors.fill: parent
+        anchors.topMargin: keyCatcher.headerSpace
         contentWidth: width
         contentHeight: viewRoot.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: ScrollBar {
+          id: scrollBar
+          policy: panelFlick.interactive ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+          interactive: true
+        }
 
         Column {
           id: viewRoot
-          width: panelFlick.width
+          width: panelFlick.width - (panelFlick.interactive ? scrollBar.width : 0)
 
           Loader { width: parent.width; active: root.view === "home"; visible: active; sourceComponent: homeView }
           Loader {
@@ -544,6 +563,20 @@ Panel {
           Loader { width: parent.width; active: root.view === "bootstrap"; visible: active; sourceComponent: bootstrapView }
           Loader { width: parent.width; active: root.view === "bootstrapRun"; visible: active; sourceComponent: bootstrapRunView }
           Loader { width: parent.width; active: root.view === "configs"; visible: active; sourceComponent: configsView }
+        }
+      }
+
+      MouseArea {
+        anchors.fill: panelFlick
+        anchors.rightMargin: scrollBar.width
+        enabled: panelFlick.interactive && !root.confirmOpen
+        acceptedButtons: Qt.NoButton
+        scrollGestureEnabled: false
+        onWheel: function(event) {
+          const step = event.angleDelta.y ? event.angleDelta.y / 120 * Style.space(96) : event.pixelDelta.y
+          event.accepted = step !== 0
+          if (step) panelFlick.contentY = Math.max(0, Math.min(panelFlick.contentHeight - panelFlick.height,
+            panelFlick.contentY - step))
         }
       }
 
@@ -567,47 +600,47 @@ Panel {
   // Views ------------------------------------------------------------------------
 
   Component {
+    id: pageHeader
+    ViewHeader {
+      title: root.viewHeading[0]
+      caption: root.viewHeading[1]
+    }
+  }
+
+  Component {
+    id: homeHeader
+    PanelHero {
+      title: root.hero.title
+      meta: root.heroMeta
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      iconComponent: Component {
+        Text {
+          textFormat: Text.PlainText
+          text: root.hero.icon
+          color: root.hero.color
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.display
+        }
+      }
+      trailingControl: Component {
+        ActionButton {
+          iconText: "󰑐"
+          iconSpinning: Dashboard.fetching
+          cursorTarget: false
+          bordered: false
+          tooltipText: strings.t("hero.checkTooltip")
+          onClicked: Dashboard.fetch()
+        }
+      }
+    }
+  }
+
+  Component {
     id: homeView
 
     Column {
       spacing: Style.space(12)
-
-      Item {
-        id: heroHost
-        width: parent.width
-        implicitHeight: heroItem.implicitHeight
-        readonly property var heroState: root.hero
-        readonly property color foreground: root.foreground
-        readonly property string fontFamily: root.fontFamily
-
-        PanelHero {
-          id: heroItem
-          width: parent.width
-          title: heroHost.heroState.title
-          meta: root.heroMeta
-          foreground: heroHost.foreground
-          fontFamily: heroHost.fontFamily
-          iconComponent: Component {
-            Text {
-              textFormat: Text.PlainText
-              text: heroHost.heroState.icon
-              color: heroHost.heroState.color
-              font.family: heroHost.fontFamily
-              font.pixelSize: Style.font.display
-            }
-          }
-          trailingControl: Component {
-            ActionButton {
-              iconText: "󰑐"
-              iconSpinning: Dashboard.fetching
-              cursorTarget: false
-              bordered: false
-              tooltipText: strings.t("hero.checkTooltip")
-              onClicked: Dashboard.fetch()
-            }
-          }
-        }
-      }
 
       ResultBanner { visible: root.actionInfo !== null }
 
@@ -749,8 +782,6 @@ Panel {
 
     Column {
       spacing: Style.space(12)
-
-      ViewHeader { title: root.reviewHeading[0]; caption: root.reviewHeading[1] }
 
       LoadingRow { visible: Dashboard.reviewing }
 
@@ -922,12 +953,6 @@ Panel {
     Column {
       spacing: Style.space(12)
 
-      ViewHeader {
-        title: strings.t("browse.dotfiles")
-        caption: root.count("browse.dotfilesCount", root.snapshot ? root.snapshot.dotfiles.length : 0)
-          + " · " + root.count("dotfiles.caption", root.history.tracked_files || 0)
-      }
-
       Repeater {
         model: root.dotfileGroups
 
@@ -959,12 +984,6 @@ Panel {
 
     Column {
       spacing: Style.space(12)
-
-      ViewHeader {
-        title: root.view === "pathHistory" ? root.baseName(root.viewArg) : strings.t("browse.history")
-        caption: root.view === "pathHistory" ? strings.t("history.pathCaption").arg(root.viewArg)
-          : root.count("browse.checkpoints", root.history.checkpoints || 0)
-      }
 
       LoadingRow { visible: root.view === "pathHistory" && Dashboard.reviewing }
 
@@ -1005,8 +1024,6 @@ Panel {
 
     Column {
       spacing: Style.space(12)
-
-      ViewHeader { title: strings.t("browse.bootstrap"); caption: root.profileLabel }
 
       Row {
         width: parent.width
@@ -1105,8 +1122,6 @@ Panel {
     Column {
       spacing: Style.space(10)
 
-      ViewHeader { title: strings.t("run.title"); caption: strings.t("run.caption") }
-
       LoadingRow { visible: Dashboard.reviewing; text: strings.t("run.loading") }
 
       Notice {
@@ -1188,8 +1203,6 @@ Panel {
 
     Column {
       spacing: Style.space(12)
-
-      ViewHeader { title: strings.t("browse.config"); caption: strings.t("config.caption") }
 
       Column {
         width: parent.width
