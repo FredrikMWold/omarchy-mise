@@ -779,19 +779,64 @@ class Client:
         temporary.replace(self.state_dir / "bootstrap-preview.json")
         return result
 
+    def history_repo(self):
+        if not hasattr(self, "_history_repo"):
+            value = (self.json("dot", "status", "--json").get("history") or {}).get("history_repo")
+            repo = Path(os.path.expanduser(value)) if value else None
+            self._history_repo = repo if repo and repo.is_dir() else None
+        return self._history_repo
+
+    def bases(self, items):
+        """Map each checkpoint commit to what it should be compared with.
+
+        Operations (apply, bootstrap) compare with the checkpoint saved before
+        they ran; everything else with its git parent. Histories merged from
+        several machines interleave checkpoint IDs, so the previous ID is often
+        another machine's checkpoint. `empty` marks checkpoints that changed nothing.
+        """
+        sha = re.compile(r"[0-9a-f]{40}")
+        repo = self.history_repo()
+        commits = {str(item.get("commit")): str((item.get("operation") or {}).get("before") or "")
+                   for item in items if sha.fullmatch(str(item.get("commit") or ""))}
+        if not repo or not commits:
+            return {}
+        result = {}
+        for line in self.git(repo, "log", "--no-walk=unsorted", "--format=%H %T %P", *commits).splitlines():
+            parts = line.split()
+            if len(parts) >= 3:
+                before = commits.get(parts[0], "")
+                result[parts[0]] = {"tree": parts[1], "base": before if sha.fullmatch(before) else parts[2]}
+        wanted = sorted({item["base"] for item in result.values()})
+        trees = {}
+        if wanted:
+            for line in self.git(repo, "log", "--no-walk=unsorted", "--format=%H %T", *wanted).splitlines():
+                parts = line.split()
+                if len(parts) == 2:
+                    trees[parts[0]] = parts[1]
+        for item in result.values():
+            item["empty"] = trees.get(item["base"]) == item["tree"]
+        return result
+
     def checkpoints(self, path=None, limit=30):
         args = ["dot", "history", "--json", "--limit", str(limit)]
         if path:
             args += ["--path", self.tracked_path(path)]
+        items = rows(self.json(*args), "checkpoints")
+        try:
+            parents = {} if path else self.bases(items)
+        except DashboardError:
+            parents = {}
         result = []
-        for item in rows(self.json(*args), "checkpoints"):
+        for item in items:
             operation = item.get("operation") or {}
+            parent = parents.get(item.get("commit"))
             result.append({
                 "id": item.get("id"), "created_at": item.get("created_at"),
                 "trigger": item.get("trigger"),
                 "description": item.get("description") or item.get("summary") or "",
                 "affected": len(operation.get("affected") or []),
                 "operation": operation.get("kind") or "",
+                "empty": bool(parent and parent["empty"]),
             })
         result.sort(key=lambda item: (item.get("created_at") or "", item.get("id") or 0), reverse=True)
         return result
@@ -867,7 +912,10 @@ class Client:
             identifier, _, path = str(argument or "").partition(" ")
             if not identifier.isdigit():
                 raise DashboardError("Invalid checkpoint")
-            args = ["dot", "history", "diff", identifier, "--patch"]
+            checkpoint = self.json("dot", "history", "show", identifier, "--json")
+            base = self.bases([checkpoint]).get(checkpoint.get("commit"))
+            args = ["dot", "history", "diff", f"commit:{base['base']}", identifier, "--patch"] \
+                if base else ["dot", "history", "diff", identifier, "--patch"]
             if path:
                 args += ["--path", self.tracked_path(path)]
             text, _ = self.call(*args, timeout=90)

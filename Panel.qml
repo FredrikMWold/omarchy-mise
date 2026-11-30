@@ -645,13 +645,24 @@ Panel {
         }
       }
       trailingControl: Component {
-        ActionButton {
-          iconText: "󰑐"
-          iconSpinning: Dashboard.fetching
-          cursorTarget: false
-          bordered: false
-          tooltipText: strings.t("hero.checkTooltip")
-          onClicked: Dashboard.fetch()
+        Row {
+          spacing: Style.space(2)
+
+          ActionButton {
+            iconText: "󰉋"
+            cursorTarget: false
+            bordered: false
+            tooltipText: strings.t("hero.configTooltip")
+            onClicked: root.openInEditor("~/.config/mise")
+          }
+          ActionButton {
+            iconText: "󰑐"
+            iconSpinning: Dashboard.fetching
+            cursorTarget: false
+            bordered: false
+            tooltipText: strings.t("hero.checkTooltip")
+            onClicked: Dashboard.fetch()
+          }
         }
       }
     }
@@ -1028,7 +1039,9 @@ Panel {
           NavRow {
             required property var modelData
             icon: root.triggerIcon(modelData.trigger)
-            iconColor: modelData.trigger === "apply" ? root.accent : root.dim
+            iconColor: modelData.trigger === "apply" && !modelData.empty ? root.accent : root.dim
+            titleColor: modelData.empty ? root.dim : root.foreground
+            trailing: modelData.empty ? strings.t("history.noChanges") : ""
             title: modelData.operation === "apply" && modelData.affected > 0 ? root.count("history.pulled", modelData.affected)
               : modelData.description || root.triggerLabel(modelData.trigger)
             caption: "#" + modelData.id + " · " + root.triggerLabel(modelData.trigger) + " · " + root.relTime(modelData.created_at)
@@ -1399,6 +1412,7 @@ Panel {
     property color iconColor: root.foreground
     property string title: ""
     property string caption: ""
+    property color titleColor: root.foreground
     property string trailing: ""
     property color trailingColor: root.dim
     property bool drillable: true
@@ -1447,7 +1461,7 @@ Panel {
           textFormat: Text.PlainText
           Layout.fillWidth: true
           text: navRow.title
-          color: root.foreground
+          color: navRow.titleColor
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
           elide: Text.ElideRight

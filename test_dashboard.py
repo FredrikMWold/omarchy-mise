@@ -281,6 +281,34 @@ class SafetyTests(unittest.TestCase):
             client.config_digest.update(b"edited config")
             self.assertNotEqual(cached["fingerprint"], client.fingerprint({}, {}, {}))
 
+    def test_checkpoints_compare_with_git_parent_or_operation_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo.git"
+            env = {**os.environ, "GIT_DIR": str(repo), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+            def git(*args):
+                return subprocess.run(["git", *args], env=env, check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            git("init", "-q", "--bare", str(repo))
+            commits = []
+            for content in ("one", "two", "two", "two"):
+                blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], env=env, input=content,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+                tree = subprocess.run(["git", "mktree"], env=env, input=f"100644 blob {blob}\tfile\n",
+                                      check=True, capture_output=True, text=True).stdout.strip()
+                parent = ["-p", commits[-1]] if commits else []
+                commits.append(git("commit-tree", tree, *parent, "-m", content))
+            edit, rerun, apply = commits[1], commits[2], commits[3]
+            client = Client()
+            client._history_repo = repo
+            bases = client.bases([{"commit": edit}, {"commit": rerun},
+                                  {"commit": apply, "operation": {"before": commits[0]}}])
+            self.assertEqual((bases[edit]["base"], bases[edit]["empty"]), (commits[0], False))
+            self.assertEqual((bases[rerun]["base"], bases[rerun]["empty"]), (edit, True))
+            self.assertEqual((bases[apply]["base"], bases[apply]["empty"]), (commits[0], False))
+
     def test_bootstrap_requires_terminal_and_cancel_runs_nothing(self):
         client = Client()
         with patch("sys.stdin", io.StringIO("y\n")), self.assertRaisesRegex(DashboardError, "terminal"):

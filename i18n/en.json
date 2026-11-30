@@ -60,6 +60,7 @@
   "hero.checking": "Checking origin…",
   "hero.checked": "Checked %1",
   "hero.checkTooltip": "Check origin now (R)",
+  "hero.configTooltip": "Open the mise config folder",
   "section.changes": "Changes",
   "section.sync": "Sync",
   "section.browse": "Browse",
@@ -221,6 +222,7 @@
   "state.unsaved": "unsaved",
   "history.pathCaption": "Checkpoints that changed %1",
   "history.empty": "No checkpoints yet",
+  "history.noChanges": "No file changes",
   "history.pulled": {
     "one": "Pulled %1 change",
     "other": "Pulled %1 changes"
