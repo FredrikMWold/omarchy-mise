@@ -166,12 +166,22 @@
   },
   "hold.choose": "Pick a version for each file.",
   "hold.undoable": "mise saves a checkpoint first, so a pull can be undone.",
+  "hold.paused": "mise has paused this pull. Check the reasons beside each file.",
+  "hold.noWrites": "This pull would not change any files.",
+  "pull.write": "Update",
+  "pull.create": "Create",
+  "pull.delete": "Delete",
+  "pull.permissions": "Change permissions",
+  "pull.keep": "Keep local",
+  "pull.held": "On hold",
+  "pull.skipped": "Skipped",
   "conflict.keepLocal": "Keep this machine's",
   "conflict.takeRemote": "Take origin's",
   "confirmButton.pull": "Pull",
   "confirmButton.resolve": "Resolve",
   "confirmButton.publish": "Publish",
   "confirmButton.undo": "Undo",
+  "confirmButton.bootstrap": "Apply",
   "action.pullCount": {
     "one": "Pull %1 change",
     "other": "Pull %1 changes"
@@ -181,7 +191,8 @@
   "action.undo": "Undo",
   "action.reviewConflicts": "Review conflicts",
   "action.reviewIncoming": "Review incoming",
-  "action.runTerminal": "Run in terminal",
+  "action.applyBootstrap": "Apply bootstrap",
+  "confirm.bootstrap": "Apply bootstrap for %1? This can install packages, change services and run hooks and tasks.",
   "confirm.pull": {
     "one": "Write %1 incoming change to this machine?",
     "other": "Write %1 incoming changes to this machine?"
@@ -197,7 +208,7 @@
   "result.running.resolve": "Resolving conflicts…",
   "result.running.publish": "Publishing…",
   "result.running.undo": "Undoing pull…",
-  "result.running.bootstrap": "Bootstrap is running in a terminal",
+  "result.running.bootstrap": "Applying bootstrap…",
   "result.pulled": {
     "one": "Pulled %1 change",
     "other": "Pulled %1 changes"
@@ -254,6 +265,7 @@
   "bootstrap.showAll": "Show declared resources",
   "bootstrap.showAllCaption": "Every package, tool, and service from your config with its current state",
   "kind.package": "Packages",
+  "kind.setting": "Omarchy settings",
   "kind.tool": "Tools",
   "kind.repo": "Repositories",
   "kind.dotfile": "Dotfiles",
@@ -269,7 +281,8 @@
   "resource.always": "Runs every bootstrap",
   "resource.onDemand": "Installs on first use",
   "resource.change": "%1 → %2",
-  "run.terminalNote": "Bootstrap runs in a terminal because it may ask for your password. It checks once more and asks before changing anything.",
+  "run.authNote": "You can close the panel while bootstrap runs. System changes may open a separate authentication prompt.",
+  "run.rechecking": "Checking the reviewed plan…",
   "config.caption": "What mise loaded on this machine, highest precedence first",
   "config.settingsOnly": "Settings only",
   "config.count.tool": {

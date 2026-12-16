@@ -229,7 +229,7 @@ def parse_log(text):
     return lines
 
 
-PREVIEW_VERSION = 1
+PREVIEW_VERSION = 2
 CHANGE = re.compile(r"\[dry-run\]|\bdry run\b.*\bwould\b|\bwould (install|update|remove|start|stop|enable|"
                     r"disable|create|clone|link|apply|set|restart|change|delete|write|uninstall)\b", re.I)
 SAME = re.compile(r"\balready\b|\ball (files|tools|edits) are\b|\bno changes\b|\bup to date\b|"
@@ -338,6 +338,7 @@ class Client:
         self.command = ["mise", "-C", str(self.home)]
         self.active_profiles = []
         self.lazy_tools = set()
+        self.has_omarchy_settings = False
         self.config_digest = hashlib.sha256()
         # Package-managed defaults (Omarchy's /etc/mise/conf.d) load for precedence but stay hidden.
         self.system_dirs = ("/etc/",)
@@ -407,7 +408,12 @@ class Client:
             if scope not in ("common", "local", "system") and scope not in self.active_profiles:
                 self.active_profiles.append(scope)
             bootstrap = config.get("bootstrap", {})
+            settings = bootstrap.get("settings", {}).get("omarchy", {})
+            if settings:
+                self.has_omarchy_settings = True
             tables = {
+                "setting": {f"{group}.{key}": value for group, values in settings.items()
+                            for key, value in values.items()},
                 "tool": config.get("tools", {}),
                 "repo": bootstrap.get("repos", {}),
                 "package": bootstrap.get("packages", {}),
@@ -470,6 +476,11 @@ class Client:
         except DashboardError:
             return None
 
+    def omarchy_settings(self):
+        if not self.has_omarchy_settings:
+            return []
+        return rows(self.json("bootstrap", "settings", "status", "omarchy", "--json"), "Omarchy settings")
+
     def bootstrap_rows(self, status, plan, declarations):
         result = []
         installed_plugins = None
@@ -510,6 +521,11 @@ class Client:
             else:
                 append("repo", name, current, desired, action)
 
+        for item in status.get("omarchy_settings", []):
+            state = item["state"]
+            action = "noop" if state == "set" else "unknown" if state in ("unknown", "error", "unavailable") else "set"
+            append("setting", item["key"], item["current"] if item.get("current") is not None else "",
+                   item["value"], action)
         for item in rows(plan.get("resources"), "bootstrap resources"):
             identity = item["id"]
             kind, name = identity["kind"], identity["name"]
@@ -597,7 +613,8 @@ class Client:
                        if ref in remotes), remotes[0] if len(remotes) == 1 else "")
         if not local or not remote:
             return None
-        return repo, local, remote
+        local_id, remote_id = self.git(repo, "rev-parse", local, remote).split()
+        return repo, local_id, remote_id
 
     def tree_changes(self, refs):
         repo, local, remote = refs
@@ -626,37 +643,62 @@ class Client:
                             "binary": added == "-"})
         return changes
 
-    def sync_changes(self, history):
+    def pull_plan(self, history, refs):
+        sync = (history or {}).get("sync") or {}
+        paths = []
+        if sync.get("origin") or refs:
+            paths = rows(self.json("dot", "pull", "--dry-run", "--json")["paths"], "pull plan")
+        plan = {}
+        for item in paths:
+            path = self.tilde(item["path"])
+            action = item["action"]
+            if action not in ("write", "create", "delete", "permissions", "held", "skipped", "keep"):
+                raise DashboardError(f"Unsupported pull action: {action}")
+            plan[path] = {"action": action, "reason": item.get("reason") or "",
+                          "conflict": item.get("conflict") or "", "group": item.get("group") or ""}
+        # Bind confirmation to the reviewed revisions, not just the names of changed files.
+        inputs = [refs[1:] if refs else None, plan, sync.get("pending_applications"), sync.get("conflicts")]
+        token = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+        return plan, token
+
+    def sync_changes(self, history, refs):
         """Partition what differs from origin into incoming, outgoing, and other profiles."""
         sync = (history or {}).get("sync") or {}
         pending_raw = [str(item) for item in rows(sync.get("pending_applications") or [], "pending")]
-        pending = {item for item in pending_raw if item.startswith(("~/", "/"))}
+        plan, token = self.pull_plan(history, refs)
         entries = conflict_entries(sync)
+        for entry in entries:
+            entry["path"] = self.tilde(entry["path"])
+            detail = plan.get(entry["path"], {})
+            entry["reason"] = detail.get("conflict") or entry["reason"]
         conflicts = {item["path"] for item in entries}
-        result = {"available": False, "incoming": [], "outgoing": [], "other": [],
+        result = {"available": False, "incoming": [], "outgoing": [], "other": [], "token": token,
                   "conflicts": entries,
-                  "notes": [item for item in pending_raw if item not in pending]}
-        refs = self.history_refs(history)
+                  "notes": [item for item in pending_raw if not item.startswith(("~/", "/"))]}
         changes = self.tree_changes(refs) if refs else []
         result["available"] = refs is not None
-        listed = set()
+        incoming = {}
         for change in changes:
-            if change["path"] in conflicts:
+            path = change["path"]
+            if not self.applies_here(change["scope"]) and change["repo_path"] != plan.get(path, {}).get("group"):
+                result["other"].append(change)
+            elif path in conflicts:
                 continue
-            if change["path"] in pending:
-                result["incoming"].append(change)
-                listed.add(change["path"])
-            elif self.applies_here(change["scope"]):
+            elif path in plan:
+                incoming[path] = change
+            else:
                 # The tree diff runs local -> origin; outgoing reads the other way.
                 change = dict(change, additions=change["deletions"], deletions=change["additions"],
                               status={"added": "deleted", "deleted": "added"}.get(change["status"], "modified"))
                 result["outgoing"].append(change)
-            else:
-                result["other"].append(change)
-        for path in sorted(pending - listed):
-            result["incoming"].append({"repo_path": "", "path": path, "scope": "common",
-                                       "status": "modified", "additions": 0, "deletions": 0,
-                                       "binary": False})
+        for path, detail in plan.items():
+            if path in conflicts:
+                continue
+            change = incoming.get(path, {"repo_path": "", "path": path, "scope": "common",
+                                         "status": "modified", "additions": 0, "deletions": 0, "binary": False})
+            result["incoming"].append(dict(change, **detail))
+        if len(result["incoming"]) > MAX_FILES:
+            raise DashboardError("Too many incoming paths to review safely in the panel")
         for key in ("incoming", "outgoing", "other"):
             result[key] = result[key][:MAX_FILES]
         return result
@@ -717,10 +759,13 @@ class Client:
                        for item in history.get("unsaved") or []}
             for item in rows(dot.get("files", []) + dot.get("edits", []) + dot.get("orphaned", []), "dotfiles"):
                 data["dotfiles"].append(self.dotfile_row(item, unsaved))
-            data["changes"] = collect("Origin comparison", lambda: self.sync_changes(history))
+            data["changes"] = collect("Origin comparison", lambda: self.sync_changes(history, self.history_refs(history)))
         status = collect("Bootstrap status", lambda: self.json("bootstrap", "status", "--json"))
+        settings = collect("Omarchy settings", self.omarchy_settings)
+        if status is not None and self.has_omarchy_settings and settings is not None:
+            status["omarchy_settings"] = settings
         plan = collect("Bootstrap plan", lambda: self.json("bootstrap", "plan", "--json"))
-        if status is not None and plan is not None and dot is not None and source_data:
+        if status is not None and plan is not None and dot is not None and source_data and settings is not None:
             data["preview_fingerprint"] = self.fingerprint(status, plan, dot)
             data["bootstrap_preview"] = collect("Bootstrap preview", self.cached_preview)
         if status is not None and plan is not None:
@@ -766,12 +811,17 @@ class Client:
 
     def preview(self):
         """Run a fresh dry run and cache it under the current fingerprint."""
-        fingerprint = self.fingerprint(self.json("bootstrap", "status", "--json"),
+        status = self.json("bootstrap", "status", "--json")
+        if self.has_omarchy_settings:
+            status["omarchy_settings"] = self.omarchy_settings()
+        fingerprint = self.fingerprint(status,
                                        self.json("bootstrap", "plan", "--json"),
                                        self.json("dot", "status", "--json"))
         output, _ = self.call("bootstrap", "--skip-dirty", "--dry-run", timeout=180, merge=True)
         result = dict(parse_preview(output), fingerprint=fingerprint,
                       checked_at=datetime.datetime.now().astimezone().isoformat())
+        reviewed = [fingerprint, result["stages"], result["warnings"]]
+        result["token"] = hashlib.sha256(json.dumps(reviewed, sort_keys=True).encode()).hexdigest()
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = self.state_dir / f"bootstrap-preview.{os.getpid()}.tmp"
         with open(temporary, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
@@ -877,13 +927,19 @@ class Client:
             refs = self.history_refs(history)
             if refs is None:
                 raise DashboardError("No origin has been fetched yet")
-            changes = self.sync_changes(history)[kind]
+            comparison = self.sync_changes(history, refs)
+            changes = comparison[kind]
             paths = [item["repo_path"] for item in changes if item["repo_path"]]
             repo, local, remote = refs
             older, newer = (remote, local) if kind == "outgoing" else (local, remote)
             text = self.git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
                             "--no-color", older, newer, "--", *paths) if paths else ""
             parsed = parse_patch(text, self.repo_display)
+            if kind == "incoming":
+                patches = {item["repo_path"]: item for item in parsed["files"]}
+                parsed["files"] = [{"lines": [], "omitted": 0, **patches.get(item["repo_path"], {}), **item}
+                                   for item in changes]
+                return dict(parsed, kind=kind, token=comparison["token"])
             known = {item["path"] for item in parsed["files"]}
             for item in changes:
                 if item["path"] not in known:
@@ -893,9 +949,15 @@ class Client:
             text, _ = self.call("dot", "history", "diff", "--patch", timeout=90)
         elif kind == "conflicts":
             status = self.json("dot", "status", "--json")
-            entries = conflict_entries((status.get("history") or {}).get("sync") or {})
+            history = status.get("history") or {}
+            comparison = self.sync_changes(history, self.history_refs(history))
+            entries = comparison["conflicts"]
             text, _ = self.call("dot", "conflicts", timeout=90)
             parsed = parse_patch(text, self.repo_display)
+            parsed["token"] = comparison["token"]
+            reasons = {entry["path"]: entry["reason"] for entry in entries}
+            for file in parsed["files"]:
+                file["reason"] = reasons.get(file["path"]) or file["reason"]
             known = {item["path"] for item in parsed["files"]}
             for item in entries:
                 if item["path"] not in known:
@@ -937,23 +999,19 @@ class Client:
         temporary.replace(self.state_dir / "last-action.json")
         return result
 
-    def notify_shell(self):
-        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(["omarchy-shell", "-q", "fredrik.mise.control", "refresh"],
-                           capture_output=True, timeout=5, check=False)
-
     def act(self, action, argument=None):
         """Run a confirmed non-interactive action and report the outcome."""
         with self.operation_lock():
+            if action == "bootstrap":
+                return self.bootstrap(argument)
             if action in ("pull", "resolve"):
                 request = json.loads(argument or "{}")
-                if action == "pull":
-                    request = {"expected": request}
-                expected = sorted(str(item) for item in request.get("expected") or [])
                 history = self.json("dot", "status", "--json").get("history") or {}
                 sync = history.get("sync") or {}
-                conflicts = [item["path"] for item in conflict_entries(sync)]
-                current = sorted(str(item) for item in sync.get("pending_applications") or [])
+                plan, token = self.pull_plan(history, self.history_refs(history))
+                if not isinstance(request, dict) or token != request.get("token"):
+                    raise DashboardError("Incoming changes changed since you reviewed them. Review them again.")
+                conflicts = [self.tilde(item["path"]) for item in conflict_entries(sync)]
                 flags = []
                 if action == "resolve":
                     choices = request.get("choices") or {}
@@ -964,8 +1022,8 @@ class Client:
                         flags += ["--keep-local" if choices[path] == "local" else "--take-remote", path]
                 elif conflicts:
                     raise DashboardError("Resolve conflicts before pulling")
-                if current != expected:
-                    raise DashboardError("Incoming changes changed since you reviewed them. Review them again.")
+                elif any(item["action"] == "held" for item in plan.values()):
+                    raise DashboardError("Mise is holding this pull. Review the incoming changes.")
                 started = datetime.datetime.now().astimezone()
                 try:
                     self.call("dot", "pull", *flags, timeout=120)
@@ -979,7 +1037,7 @@ class Client:
                                 datetime.datetime.fromisoformat(created) >= started.replace(microsecond=0):
                             undo = item["id"]
                             break
-                count = len([item for item in expected if item.startswith(("~/", "/"))])
+                count = sum(item["action"] in ("write", "create", "delete", "permissions") for item in plan.values())
                 return self.record_action(action, "succeeded", f"{count}", undo)
             if action == "publish":
                 try:
@@ -988,7 +1046,7 @@ class Client:
                     return self.record_action("publish", "failed", first_line(clean(error)))
                 # mise holds local history back while origin has unpulled changes.
                 history = self.json("dot", "status", "--json").get("history") or {}
-                if self.sync_changes(history)["outgoing"]:
+                if self.sync_changes(history, self.history_refs(history))["outgoing"]:
                     return self.record_action("publish", "failed", "Pull incoming changes first")
                 return self.record_action("publish", "succeeded")
             if action == "undo":
@@ -1004,52 +1062,44 @@ class Client:
                 return self.record_action("undo", "succeeded")
         raise DashboardError("Unknown action")
 
-    def terminal(self, action):
-        if action != "bootstrap":
-            raise DashboardError("Unknown terminal action")
-        if not sys.stdin.isatty():
-            raise DashboardError("Bootstrap requires an interactive terminal")
-        bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
-        print(f"{bold}mise bootstrap{reset} {dim}(common + {', '.join(self.active_profiles) or 'no profile'}){reset}\n")
-        print(f"{dim}Fresh preview:{reset}")
-        output, _ = self.call("bootstrap", "--skip-dirty", "--dry-run", timeout=180, merge=True)
-        for stage in parse_preview(output)["stages"]:
-            mark = {"change": "●", "runs": "↻", "same": "✓"}[stage["status"]]
-            print(f"\n{bold}{mark} {stage['title']}{reset}")
-            for text in stage["changes"]:
-                print(f"    + {text}")
-            for text in stage["commands"]:
-                print("    $ " + text.replace("\n", "\n      "))
-            for text in stage["notes"]:
-                print(f"    · {text}")
-            for text in stage["same"]:
-                print(f"    {dim}{text}{reset}")
-        print(f"\n{dim}Bootstrap may install packages, change services, and run hooks and tasks.{reset}")
-        if input("Run it now? [y/N] ").strip().lower() not in ("y", "yes"):
-            print("Cancelled; nothing was run.")
-            return 0
-        with self.operation_lock():
-            self.record_action("bootstrap", "running")
-            self.notify_shell()
-            code = subprocess.call(self.command + ["bootstrap", "--skip-dirty"], env=self.env, cwd=self.home)
-            self.record_action("bootstrap", "succeeded" if code == 0 else "failed",
-                               "" if code == 0 else f"exit {code}")
-            self.notify_shell()
-        input(f"\n{'Done' if code == 0 else 'Bootstrap failed'}. Press Enter to close.")
-        return code
+    def bootstrap(self, token):
+        if not token or self.preview()["token"] != token:
+            raise DashboardError("Bootstrap changed. Review the new preview before applying.")
+        env = self.env.copy()
+        # mise uses sudo -A without a TTY. Only sudo and the system helper handle authentication.
+        if not env.get("SUDO_ASKPASS"):
+            for helper in ("/usr/lib/gcr4-ssh-askpass", "/usr/lib/gcr-ssh-askpass"):
+                if os.access(helper, os.X_OK):
+                    env["SUDO_ASKPASS"] = helper
+                    break
+        self.record_action("bootstrap", "running")
+        try:
+            with subprocess.Popen(self.command + ["bootstrap", "--skip-dirty"], env=env, cwd=self.home,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, errors="replace", start_new_session=True) as process:
+                error = ""
+                for line in iter(lambda: process.stdout.readline(4096), ""):
+                    line = clean(line, MAX_LINE).strip()
+                    if line.startswith("mise bootstrap: "):
+                        print(line, file=sys.stderr, flush=True)
+                    elif line.startswith("mise ERROR") and not error:
+                        error = line
+                code = process.wait()
+        except OSError as exc:
+            return self.record_action("bootstrap", "failed", str(exc))
+        if code:
+            return self.record_action("bootstrap", "failed", error or f"mise bootstrap exited with {code}")
+        return self.record_action("bootstrap", "succeeded")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("snapshot", "fetch", "review", "act", "terminal", "preview"))
+    parser.add_argument("command", choices=("snapshot", "fetch", "review", "act", "preview"))
     parser.add_argument("kind", nargs="?")
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args()
     try:
         client = Client()
-        if args.command == "terminal":
-            client.sources()
-            return client.terminal(args.kind)
         if args.command == "preview":
             client.sources()
             data = client.preview()

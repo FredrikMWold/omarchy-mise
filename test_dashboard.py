@@ -17,6 +17,40 @@ SCRIPT = Path(__file__).with_name("mise_dashboard.py")
 
 
 class ParsingTests(unittest.TestCase):
+    def test_native_plan_overrides_git_and_includes_paths_without_patches(self):
+        client = Client()
+        paths = [{"path": str(client.home / "file"), "action": "permissions"},
+                 {"path": "~/ignored", "action": "skipped", "reason": "inactive"},
+                 {"path": "~/blocked", "action": "held", "reason": "local edits"}]
+        with patch.object(client, "json", return_value={"paths": paths}), \
+                patch.object(client, "tree_changes", return_value=[
+                    {"scope": "common", "path": "~/file", "repo_path": "home/file"}]):
+            result = client.sync_changes({}, ("repo", "a", "b"))
+            self.assertNotEqual(result["token"], client.pull_plan({}, ("repo", "a", "c"))[1])
+        self.assertFalse(result["outgoing"])
+        self.assertEqual([(item["action"], item["reason"]) for item in result["incoming"]],
+                         [("permissions", ""), ("skipped", "inactive"), ("held", "local edits")])
+
+    def test_settings_drift_has_profile_and_invalidates_preview(self):
+        client = Client()
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "config.laptop.toml"
+            profile.write_text('[bootstrap.settings.omarchy.defaults]\nbrowser = "chrome"\n')
+            with patch.object(client, "json", return_value=[{"path": str(profile)}]):
+                _, origins = client.sources()
+            setting = {"plugin": "omarchy", "key": "defaults.browser", "current": "firefox",
+                       "value": "chrome", "state": "differs"}
+            with patch.object(client, "json", return_value=[setting]):
+                status = {"omarchy_settings": client.omarchy_settings()}
+            plan = {"resources": []}
+            before = client.fingerprint(status, plan, {})
+            row, = client.bootstrap_rows(status, plan, origins)
+            self.assertEqual((row["state"], row["scope"], row["current"], row["desired"]),
+                             ("pending", "laptop", "firefox", "chrome"))
+            setting.update(current="chrome", state="set")
+            self.assertEqual(client.bootstrap_rows(status, plan, origins)[0]["state"], "ok")
+            self.assertNotEqual(before, client.fingerprint(status, plan, {}))
+
     def test_git_patch_splits_files_maps_paths_and_hides_internal_metadata(self):
         client = Client()
         text = "\n".join([
@@ -309,33 +343,56 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual((bases[rerun]["base"], bases[rerun]["empty"]), (edit, True))
             self.assertEqual((bases[apply]["base"], bases[apply]["empty"]), (commits[0], False))
 
-    def test_bootstrap_requires_terminal_and_cancel_runs_nothing(self):
+    def test_changed_bootstrap_preview_never_applies(self):
         client = Client()
-        with patch("sys.stdin", io.StringIO("y\n")), self.assertRaisesRegex(DashboardError, "terminal"):
-            client.terminal("bootstrap")
-        client.call = lambda *args, **kwargs: ("mise bootstrap: tools\n", "")
-        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="n"), \
-                patch("subprocess.call") as apply, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(client.terminal("bootstrap"), 0)
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.Popen") as apply, \
+                patch.object(client, "json", return_value={}), patch.object(client, "call") as dry_run:
+            client.state_dir = Path(directory)
+            dry_run.return_value = ("mise bootstrap: tools\n", "")
+            token = client.preview()["token"]
+            dry_run.return_value = ("mise bootstrap: tools\nmise bootstrap: services\n", "")
+            with self.assertRaisesRegex(DashboardError, "Review"):
+                client.act("bootstrap", token)
         apply.assert_not_called()
 
     def test_bootstrap_preview_and_apply_skip_dirty_checkouts(self):
         client = Client()
         client.state_dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, client.state_dir)
+        client.env.pop("SUDO_ASKPASS", None)
         with patch.object(client, "call", return_value=("", "")) as preview, \
-                patch.object(client, "json", return_value={}), \
-                patch.object(client, "operation_lock", return_value=contextlib.nullcontext()), \
-                patch.object(client, "record_action"), patch.object(client, "notify_shell"), \
-                patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=["y", ""]), \
-                patch("subprocess.call", return_value=0) as apply, contextlib.redirect_stdout(io.StringIO()):
-            client.review("bootstrap")
-            self.assertEqual(client.terminal("bootstrap"), 0)
+                patch.object(client, "json", return_value={}), patch("os.access", return_value=True), \
+                patch("subprocess.Popen") as apply, contextlib.redirect_stderr(io.StringIO()) as progress:
+            process = apply.return_value.__enter__.return_value
+            process.stdout = io.StringIO("mise bootstrap: tools\nprivate output\n")
+            process.wait.return_value = 0
+            token = client.review("bootstrap")["token"]
+            self.assertEqual(client.act("bootstrap", token)["state"], "succeeded")
+        self.assertEqual(progress.getvalue(), "mise bootstrap: tools\n")
         self.assertEqual(len(preview.call_args_list), 2)
         for invocation in preview.call_args_list:
             self.assertEqual(invocation.args, ("bootstrap", "--skip-dirty", "--dry-run"))
-        apply.assert_called_once_with(client.command + ["bootstrap", "--skip-dirty"],
-                                      env=client.env, cwd=client.home)
+        self.assertEqual(apply.call_args.args[0], client.command + ["bootstrap", "--skip-dirty"])
+        self.assertEqual(apply.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(apply.call_args.kwargs["env"]["SUDO_ASKPASS"], "/usr/lib/gcr4-ssh-askpass")
+        self.assertNotIn("SUDO_ASKPASS", client.env)
+
+    def test_noninteractive_bootstrap_failure_is_reported_without_retry(self):
+        client = Client()
+        with tempfile.TemporaryDirectory() as directory, patch.object(client, "preview", return_value={"token": "ok"}):
+            client.state_dir = Path(directory)
+            client.env["SUDO_ASKPASS"] = "/existing/helper"
+            client.command = [sys.executable, "-c", """
+import os, sys
+assert os.environ["SUDO_ASKPASS"] == "/existing/helper"
+assert sys.stdin.read() == ""
+print("mise ERROR cannot apply", file=sys.stderr)
+sys.exit(1)
+"""]
+            result = client.act("bootstrap", "ok")
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(result["message"], "mise ERROR cannot apply")
+            self.assertEqual(json.loads((client.state_dir / "last-action.json").read_text()), result)
 
 
 @unittest.skipUnless(shutil.which("mise") and shutil.which("git"), "mise and git are required")
@@ -418,6 +475,7 @@ class MiseFixtureTests(unittest.TestCase):
 
         review = self.data("review", "incoming")
         demo = next(item for item in review["files"] if item["path"] == "~/demo.txt")
+        self.assertEqual(demo["action"], "write")
         self.assertIn({"t": "+", "s": 'CHANGED <img src="https://example.invalid/x">'}, demo["lines"])
         self.assertIn({"t": "-", "s": "line2"}, demo["lines"])
         outgoing = self.data("review", "outgoing")["files"][0]
@@ -425,13 +483,14 @@ class MiseFixtureTests(unittest.TestCase):
         self.assertEqual(self.read("demo.txt"), "line1\nline2\n")
 
     def test_pull_requires_the_reviewed_set_and_can_be_undone(self):
-        pending = self.data("fetch")["history"]["sync"]["pending_applications"]
-        stale = self.dash("act", "pull", json.dumps(pending[:1]))
+        self.data("fetch")
+        token = self.data("review", "incoming")["token"]
+        stale = self.dash("act", "pull", json.dumps({"token": "stale"}))
         self.assertFalse(stale["ok"])
         self.assertIn("Review them again", stale["error"])
         self.assertEqual(self.read("demo.txt"), "line1\nline2\n")
 
-        pulled = self.data("act", "pull", json.dumps(pending))
+        pulled = self.data("act", "pull", json.dumps({"token": token}))
         self.assertEqual(pulled["state"], "succeeded")
         self.assertIn("CHANGED", self.read("demo.txt"))
         self.assertEqual(self.data("snapshot")["last_action"]["action"], "pull")
@@ -443,28 +502,29 @@ class MiseFixtureTests(unittest.TestCase):
         self.write("clash.txt", "mine\n")
         self.mise("dot", "save")
         snapshot = self.data("fetch")
-        pending = snapshot["history"]["sync"]["pending_applications"]
+        self.assertEqual(snapshot["changes"]["incoming"][0]["action"], "held")
         self.assertEqual(snapshot["changes"]["conflicts"][0]["path"], "~/clash.txt")
         self.assertNotIn("~/clash.txt", [item["path"] for item in snapshot["changes"]["incoming"]])
-        self.assertFalse(self.dash("act", "pull", json.dumps(pending))["ok"])
+        token = self.data("review", "conflicts")["token"]
+        self.assertFalse(self.dash("act", "pull", json.dumps({"token": token}))["ok"])
 
         (conflict,) = self.data("review", "conflicts")["files"]
         self.assertEqual(conflict["path"], "~/clash.txt")
         self.assertIn({"t": "-", "s": "mine"}, conflict["lines"])
 
-        wrong = self.dash("act", "resolve", json.dumps({"expected": pending, "choices": {}}))
+        wrong = self.dash("act", "resolve", json.dumps({"token": token, "choices": {}}))
         self.assertFalse(wrong["ok"])
         resolved = self.data("act", "resolve", json.dumps(
-            {"expected": pending, "choices": {"~/clash.txt": "local"}}))
+            {"token": token, "choices": {"~/clash.txt": "local"}}))
         self.assertEqual(resolved["state"], "succeeded")
         self.assertEqual(self.read("clash.txt"), "mine\n")
         self.assertIn("CHANGED", self.read("demo.txt"))
 
     def test_publish_is_verified_and_waits_for_incoming_changes(self):
-        pending = self.data("fetch")["history"]["sync"]["pending_applications"]
+        self.data("fetch")
         held = self.data("act", "publish")
         self.assertEqual((held["state"], held["message"]), ("failed", "Pull incoming changes first"))
-        self.data("act", "pull", json.dumps(pending))
+        self.data("act", "pull", json.dumps({"token": self.data("review", "incoming")["token"]}))
         self.assertEqual(self.data("act", "publish")["state"], "succeeded")
         self.assertEqual(self.data("snapshot")["changes"]["outgoing"], [])
 

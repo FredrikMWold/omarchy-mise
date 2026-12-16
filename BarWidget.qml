@@ -52,8 +52,8 @@ BarWidget {
 
   // Muted when in sync, accent with something to review, urgent for conflicts and
   // failures, and hollow while an action runs, like the other plugins' status dots.
-  readonly property color indicatorColor: Dashboard.severity === "error" ? Color.urgent
-    : Dashboard.severity === "attention" ? Color.accent : Color.muted
+  readonly property color indicatorColor: Dashboard.severity === "error" ? Commons.Color.urgent
+    : Dashboard.severity === "attention" ? Commons.Color.accent : Commons.Color.muted
   readonly property bool indicatorHollow: Dashboard.acting !== "" || !Dashboard.snapshot
 
   Component {
@@ -66,7 +66,7 @@ BarWidget {
       MiseIcon {
         anchors.fill: parent
         iconSize: parent.width
-        color: root.bar ? root.bar.foreground : Color.foreground
+        color: root.bar ? root.bar.foreground : Commons.Color.foreground
       }
 
       Rectangle {
@@ -83,7 +83,7 @@ BarWidget {
           width: Math.max(2, parent.width - 4)
           height: width
           radius: width / 2
-          color: root.bar ? root.bar.background : Color.background
+          color: root.bar ? root.bar.background : Commons.Color.background
         }
       }
     }

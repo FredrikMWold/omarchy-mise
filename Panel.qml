@@ -276,17 +276,19 @@ Panel {
   }
 
   function pull() {
-    ask(count("confirm.pull", Dashboard.incomingCount), strings.t("confirmButton.pull"), function() {
-      Dashboard.act("pull", JSON.stringify(root.sync.pending_applications || []))
+    var token = review.token
+    ask(count("confirm.pull", writeCount), strings.t("confirmButton.pull"), function() {
+      Dashboard.act("pull", JSON.stringify({ token: token }))
       root.home()
     })
   }
 
   function resolve() {
-    var others = Dashboard.incomingCount
+    var token = review.token
+    var others = otherPullCount
     var message = others > 0 ? count("confirm.resolveAndPull", others) : strings.t("confirm.resolve")
     ask(message, strings.t("confirmButton.resolve"), function() {
-      Dashboard.act("resolve", JSON.stringify({ expected: root.sync.pending_applications || [], choices: root.choices }))
+      Dashboard.act("resolve", JSON.stringify({ token: token, choices: root.choices }))
       root.home()
     })
   }
@@ -312,8 +314,11 @@ Panel {
   }
 
   function runBootstrap() {
-    Dashboard.openTerminal("bootstrap")
-    close()
+    var token = preview.token
+    ask(strings.t("confirm.bootstrap").arg(profileLabel), strings.t("confirmButton.bootstrap"), function() {
+      Dashboard.act("bootstrap", token)
+      if (root.panelFlick) root.panelFlick.contentY = 0
+    })
   }
 
   // Derived content --------------------------------------------------------------
@@ -347,7 +352,7 @@ Panel {
     return n(group.items.length) + " " + scopeLabel(group.scope)
   }).join(" · ")
 
-  readonly property var kindOrder: ["package", "tool", "repo", "dotfile", "service", "systemd", "files", "accounts",
+  readonly property var kindOrder: ["setting", "package", "tool", "repo", "dotfile", "service", "systemd", "files", "accounts",
     "compose", "firewall", "login_shell", "hook", "task"]
 
   readonly property var resourceGroups: {
@@ -361,15 +366,19 @@ Panel {
   }
 
   readonly property var preview: Dashboard.bootstrapPreview
-  readonly property var previewStages: preview ? preview.stages : []
+  readonly property var omarchySettings: Dashboard.resources.filter(function(row) { return row.kind === "setting" })
+  readonly property var settingDrift: omarchySettings.filter(function(row) { return row.state !== "ok" })
+  readonly property var previewStages: preview ? preview.stages.filter(function(stage) {
+    return !root.omarchySettings.length || stage.title !== "Settings"
+  }) : []
   readonly property var previewChanges: previewStages.filter(function(stage) { return stage.status === "change" })
   readonly property var previewRuns: previewStages.filter(function(stage) { return stage.status === "runs" })
   readonly property var previewSame: previewStages.filter(function(stage) { return stage.status === "same" })
   readonly property var previewWarnings: preview && preview.warnings ? preview.warnings : []
-  readonly property bool previewHasChanges: previewChanges.length > 0
+  readonly property bool previewHasChanges: previewChanges.length > 0 || settingDrift.length > 0
   readonly property int previewChangeCount: previewChanges.reduce(function(total, stage) {
     return total + Math.max(1, stage.changes.length)
-  }, 0)
+  }, settingDrift.length)
   readonly property string previewTitle: !preview
     ? (Dashboard.previewError !== "" ? strings.t("bootstrap.failed") : strings.t("bootstrap.checking"))
     : previewHasChanges ? count("bootstrap.changes", previewChangeCount)
@@ -416,7 +425,8 @@ Panel {
       : strings.t("result." + result.action + "." + result.state)
     return {
       running: running, ok: ok, title: title,
-      caption: !ok && !running && result.message ? result.message : relTime(result.at),
+      caption: running && result.action === "bootstrap" ? Dashboard.bootstrapStage || strings.t("run.rechecking")
+        : !ok && !running && result.message ? result.message : relTime(result.at),
       undo: ok && (result.action === "pull" || result.action === "resolve") && result.undo ? result.undo : null
     }
   }
@@ -454,6 +464,13 @@ Panel {
     return { files: reviewFiles.length, additions: additions, deletions: deletions }
   }
 
+  readonly property int writeCount: reviewFiles.filter(function(file) {
+    return ["write", "create", "delete", "permissions"].indexOf(file.action) >= 0
+  }).length
+  readonly property bool pullHeld: reviewFiles.some(function(file) { return file.action === "held" })
+  readonly property int otherPullCount: changes.incoming.filter(function(file) {
+    return file.action !== "keep" && file.action !== "skipped"
+  }).length
   readonly property bool allChosen: view === "conflicts" && reviewFiles.length > 0
     && reviewFiles.every(function(file) { return !!root.choices[file.path] })
 
@@ -714,7 +731,8 @@ Panel {
           icon: "󰏗"
           iconColor: Dashboard.bootstrapPending > 0 ? root.accent : root.foreground
           title: Dashboard.bootstrapPending > 0 ? root.count("row.bootstrap", Dashboard.bootstrapPending) : strings.t("row.declarations")
-          caption: Dashboard.bootstrapPending > 0 ? strings.t("row.bootstrapCaption") : strings.t("row.declarationsCaption")
+          caption: root.settingDrift.length ? root.pathsCaption(root.settingDrift.map(function(item) { return item.name }))
+            : Dashboard.bootstrapPending > 0 ? strings.t("row.bootstrapCaption") : strings.t("row.declarationsCaption")
           onTriggered: root.go("bootstrap")
         }
         NavRow {
@@ -927,14 +945,14 @@ Panel {
           visible: root.view === "conflicts"
           icon: "󰋽"
           tint: root.foreground
-          text: Dashboard.incomingCount > 0 ? root.count("hold.resolveAlsoPulls", Dashboard.incomingCount) : strings.t("hold.choose")
+          text: root.otherPullCount > 0 ? root.count("hold.resolveAlsoPulls", root.otherPullCount) : strings.t("hold.choose")
         }
         Notice {
           visible: root.view === "incoming" && Dashboard.conflictCount === 0
           icon: "󰕌"
           tint: root.dim
           textColor: root.dim
-          text: strings.t("hold.undoable")
+          text: strings.t(root.pullHeld ? "hold.paused" : root.writeCount ? "hold.undoable" : "hold.noWrites")
         }
 
         Row {
@@ -954,9 +972,9 @@ Panel {
           ActionButton {
             visible: root.view === "incoming"
             primary: true
-            enabled: Dashboard.conflictCount === 0 && Dashboard.acting === ""
+            enabled: Dashboard.conflictCount === 0 && !root.pullHeld && root.writeCount > 0 && Dashboard.acting === ""
             iconText: "󰅢"
-            text: root.count("action.pullCount", Dashboard.incomingCount)
+            text: root.count("action.pullCount", root.writeCount)
             onClicked: root.pull()
           }
           ActionButton {
@@ -1059,6 +1077,10 @@ Panel {
     Column {
       spacing: Style.space(14)
 
+      ResultBanner {
+        visible: !!Dashboard.recentAction && Dashboard.recentAction.action === "bootstrap"
+      }
+
       Row {
         width: parent.width
         spacing: Style.space(12)
@@ -1159,6 +1181,15 @@ Panel {
       }
 
       Section {
+        visible: root.settingDrift.length > 0 && !root.showAllResources
+        title: strings.t("kind.setting")
+        Repeater {
+          model: root.settingDrift
+          ResourceRow { required property var modelData; resource: modelData }
+        }
+      }
+
+      Section {
         visible: root.previewChanges.length > 0
         title: strings.t("bootstrap.willChange")
         spacing: Style.space(8)
@@ -1239,7 +1270,7 @@ Panel {
         icon: "󰋽"
         tint: root.dim
         textColor: root.dim
-        text: strings.t("run.terminalNote")
+        text: strings.t("run.authNote")
       }
 
       Row {
@@ -1254,8 +1285,10 @@ Panel {
         }
         ActionButton {
           primary: true
-          iconText: "󰆍"
-          text: strings.t("action.runTerminal")
+          iconText: "󰄬"
+          enabled: !Dashboard.busy && !Dashboard.previewing && !Dashboard.previewStale
+            && !Dashboard.previewError && Dashboard.acting === ""
+          text: strings.t("action.applyBootstrap")
           onClicked: root.runBootstrap()
         }
       }
@@ -2210,10 +2243,11 @@ Panel {
           Text {
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            text: !fileRow.file ? "" : [root.folderLabel(fileRow.file.path), fileRow.file.reason || ""]
+            text: !fileRow.file ? "" : [fileRow.file.action ? strings.t("pull." + fileRow.file.action) : "",
+              fileRow.file.reason || "", root.folderLabel(fileRow.file.path)]
               .filter(function(part) { return part !== "" }).join(" · ")
             visible: text !== ""
-            color: root.dim
+            color: fileRow.file && fileRow.file.action === "held" ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             elide: Text.ElideMiddle

@@ -29,6 +29,7 @@ Item {
   property string failedFingerprint: ""
 
   property string acting: ""
+  property string bootstrapStage: ""
   property var actionResult: null
   property string dismissedAt: ""
 
@@ -58,7 +59,7 @@ Item {
     candidates.sort(function(a, b) { return new Date(b.checked_at).getTime() - new Date(a.checked_at).getTime() })
     return candidates.length > 0 ? candidates[0] : null
   }
-  readonly property bool previewStale: !bootstrapPreview || previewFingerprint === ""
+  readonly property bool previewStale: !bootstrapPreview || !bootstrapPreview.token || previewFingerprint === ""
     || bootstrapPreview.fingerprint !== previewFingerprint
   readonly property bool declarationsChanged: sync.declarations_changed === true
   readonly property var syncProblems: [sync.last_error, sync.application_failure, sync.validation_error, history.unavailable]
@@ -70,7 +71,7 @@ Item {
   readonly property int reviewCount: incomingCount + conflictCount + bootstrapPending
   readonly property string severity: conflictCount > 0 || problems.length > 0 ? "error"
     : reviewCount > 0 || outgoingCount > 0 ? "attention" : "ok"
-  // The newest outcome from this panel or a terminal run, until dismissed or stale.
+  // The newest action across bar instances, until dismissed or stale.
   readonly property var recentAction: {
     var candidates = [actionResult, snapshot ? snapshot.last_action : null].filter(function(item) { return !!item })
     candidates.sort(function(a, b) { return new Date(b.at).getTime() - new Date(a.at).getTime() })
@@ -126,16 +127,13 @@ Item {
   function act(action, argument) {
     if (acting !== "") return
     acting = action
+    bootstrapStage = ""
+    actProcess.output = ""
     actionResult = { action: action, state: "running", at: new Date().toISOString() }
     var argv = ["python3", script, "act", action]
     if (argument !== undefined && argument !== null) argv.push(String(argument))
     actProcess.command = argv
     actProcess.running = true
-  }
-
-  function openTerminal(action) {
-    terminalProcess.command = ["omarchy", "launch", "terminal", "python3", script, "terminal", action]
-    terminalProcess.running = true
   }
 
   function runPreview(force) {
@@ -218,7 +216,12 @@ Item {
     id: actProcess
     property string output: ""
     stdout: StdioCollector { onStreamFinished: actProcess.output = text }
-    stderr: StdioCollector {}
+    stderr: SplitParser {
+      onRead: function(line) {
+        if (root.acting === "bootstrap" && line.startsWith("mise bootstrap: "))
+          root.bootstrapStage = line.slice("mise bootstrap: ".length)
+      }
+    }
     onExited: function(code) {
       try {
         root.actionResult = root.parse(actProcess.output)
@@ -226,16 +229,9 @@ Item {
         root.actionResult = { action: root.acting, state: "failed", message: String(error.message || error),
           at: new Date().toISOString() }
       }
+      if (root.acting === "bootstrap") root.freshPreview = null
       root.acting = ""
       root.refresh()
-    }
-  }
-
-  Process {
-    id: terminalProcess
-    stderr: StdioCollector { id: terminalErrors }
-    onExited: function(code) {
-      if (code !== 0) root.errorMessage = terminalErrors.text || "Could not open a terminal"
     }
   }
 
