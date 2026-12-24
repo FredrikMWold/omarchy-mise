@@ -718,6 +718,7 @@ class Client:
             "scope": ",".join(environments) if environments else self.scope(config),
             "config": self.tilde(clean(config, 2048)),
             "files": item.get("nested") or 0,
+            "directory": name.startswith("~/") and (self.home / name[2:]).is_dir(),
             "unsaved": bool(name) and any(path == name or path.startswith(name.rstrip("/") + "/")
                                           for path in unsaved),
         }

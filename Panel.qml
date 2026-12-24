@@ -6,6 +6,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "."
+import "Dotfiles.js" as Dotfiles
 
 Panel {
   id: root
@@ -22,6 +23,58 @@ Panel {
   property var expanded: ({})
   property var choices: ({})
   property bool showAllResources: false
+  property string dotQuery: ""
+  property string dotApp: ""
+  property bool choosingFolder: false
+  property real gridOffset: 0
+  readonly property var dotSections: view === "dotfiles" && snapshot
+    ? Dotfiles.sections(snapshot.dotfiles, dotQuery) : []
+  readonly property var dotCurrent: dotSections.reduce((all, s) => all.concat(s.apps), []).find(app => app.name === dotApp) || null
+
+  function selectFolder(app, choose) {
+    if (choose && panelFlick) gridOffset = panelFlick.contentY
+    choosingFolder = choose
+    dotApp = app.name
+    cursorItem = null
+    cursorActive = false
+    if (choose) panelFlick.contentY = 0
+    else Qt.callLater(function() {
+      const tile = targets().find(item => item.groupKey === dotApp)
+      if (!tile || !panelFlick) return
+      cursorItem = tile
+      cursorActive = true
+      const y = tile.mapToItem(panelFlick.contentItem, 0, 0).y
+      const bottom = y + tile.height + Style.space(130)
+      const goal = Math.min(y, Math.max(panelFlick.contentY, bottom - panelFlick.height))
+      panelFlick.contentY = Math.max(0, Math.min(panelFlick.contentHeight - panelFlick.height, goal))
+    })
+  }
+
+  function editFolder(app) {
+    if (app.folders.length === 1) openInEditor(app.folders[0])
+    else selectFolder(app, true)
+  }
+
+  function closeFolder() {
+    const key = dotApp
+    const offset = choosingFolder ? gridOffset : panelFlick.contentY
+    dotApp = ""
+    choosingFolder = false
+    Qt.callLater(function() {
+      if (!panelFlick || view !== "dotfiles") return
+      panelFlick.contentY = Math.max(0, Math.min(offset, panelFlick.contentHeight - panelFlick.height))
+      cursorItem = targets().find(item => item.groupKey === key) || null
+      cursorActive = !!cursorItem
+    })
+  }
+
+  function resetDotList() {
+    dotApp = ""
+    choosingFolder = false
+    cursorItem = null
+    cursorActive = false
+    if (panelFlick) panelFlick.contentY = 0
+  }
 
   // A single highlight shared by keyboard and mouse, as in the built-in panels.
   property bool cursorActive: false
@@ -146,6 +199,10 @@ Panel {
   }
 
   function enter(target, argument) {
+    if (target === "dotfiles" && view !== "pathHistory") {
+      dotQuery = ""
+      resetDotList()
+    }
     // The preview now lives on the Bootstrap page; keep the old view name working.
     if (target === "bootstrapRun") target = "bootstrap"
     if (target === "bootstrap") Dashboard.runPreview(false)
@@ -158,9 +215,16 @@ Panel {
     if (reviewKinds[target]) Dashboard.loadReview(reviewKinds[target], viewArg)
     else Dashboard.clearReview()
     if (cursorActive) Qt.callLater(selectFirst)
+    if (target === "dotfiles") Qt.callLater(function() {
+      if (panel.loadedContent && root.view === "dotfiles") panel.loadedContent.focusSearch()
+    })
   }
 
   function back() {
+    if (view === "dotfiles" && dotApp) {
+      closeFolder()
+      return true
+    }
     if (stack.length === 0) return false
     var previous = stack[stack.length - 1]
     stack = stack.slice(0, -1)
@@ -195,6 +259,7 @@ Panel {
       for (var i = 0; i < item.children.length; i++) walk(item.children[i])
     }
     walk(viewRoot)
+    if (panel.loadedContent) walk(panel.loadedContent.footer)
     return found
   }
 
@@ -232,6 +297,9 @@ Panel {
     if (!panelFlick || !item) return
     Qt.callLater(function() {
       if (!item || !panelFlick) return
+      let ancestor = item
+      while (ancestor && ancestor !== viewRoot) ancestor = ancestor.parent
+      if (!ancestor) return
       var margin = Style.space(8)
       var top = item.mapToItem(panelFlick.contentItem, 0, 0).y
       var bottom = top + item.height
@@ -538,15 +606,17 @@ Panel {
 
     focusTarget: panel.loadedContent
     contentWidth: panel.fittedContentWidth(Style.space(430))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(640))
+    contentHeight: panel.fittedContentHeight(root.view === "dotfiles" ? Style.space(640) : panel.loadedContentHeight, Style.space(640))
 
     content: PanelKeyCatcher {
       id: keyCatcher
       property alias panelFlick: panelFlick
       property alias viewRoot: viewRoot
+      property alias footer: footer
       anchors.fill: parent
-      readonly property real headerSpace: header.height + Style.space(12)
-      implicitHeight: headerSpace + viewRoot.implicitHeight
+      function focusSearch() { search.forceActiveFocus() }
+      readonly property real headerSpace: searchBox.y + searchBox.height + Style.space(12)
+      implicitHeight: headerSpace + viewRoot.implicitHeight + footer.height
 
       onMoveRequested: function(dx, dy) {
         if (root.confirmOpen) {
@@ -584,10 +654,83 @@ Panel {
         sourceComponent: root.view === "home" ? homeHeader : pageHeader
       }
 
+      Rectangle {
+        id: searchBox
+        visible: root.view === "dotfiles"
+        width: parent.width
+        y: header.height + (visible ? Style.space(10) : 0)
+        height: visible ? Style.space(32) : 0
+        radius: Style.space(4)
+        readonly property color outline: search.activeFocus ? root.accent : root.foreground
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+        border.color: Qt.rgba(outline.r, outline.g, outline.b, 0.45)
+
+        TextInput {
+          id: search
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(10)
+          anchors.right: clearSearch.left
+          anchors.verticalCenter: parent.verticalCenter
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          color: root.foreground
+          selectionColor: root.accent
+          selectedTextColor: Commons.Color.popups.background
+          clip: true
+          selectByMouse: true
+          text: root.dotQuery
+          onTextEdited: {
+            root.dotQuery = text
+            root.resetDotList()
+          }
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Escape && root.dotApp)
+              root.closeFolder()
+            else if (event.key === Qt.Key_Escape && text) {
+              root.dotQuery = ""
+              root.resetDotList()
+            } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
+              root.moveCursor(event.key === Qt.Key_Down ? 1 : -1)
+            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+              if (!root.cursorItem) root.moveCursor(1)
+              root.activateCursor()
+            } else if (event.key === Qt.Key_Right && root.cursorItem && root.cursorActive && cursorPosition === length) {
+              if (root.cursorItem.drill) root.cursorItem.drill()
+              else root.activateCursor()
+            } else return
+            event.accepted = true
+          }
+          Text {
+            visible: !search.text && !search.preeditText
+            textFormat: Text.PlainText
+            text: strings.t("dots.filter")
+            font: search.font
+            color: root.dim
+          }
+        }
+        PanelActionButton {
+          id: clearSearch
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          visible: root.dotQuery !== ""
+          iconText: "󰅖"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: {
+            root.dotQuery = ""
+            root.resetDotList()
+            search.forceActiveFocus()
+          }
+        }
+      }
+
       Flickable {
         id: panelFlick
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
         anchors.topMargin: keyCatcher.headerSpace
+        anchors.bottom: footer.top
         contentWidth: width
         contentHeight: viewRoot.implicitHeight
         clip: true
@@ -623,12 +766,34 @@ Panel {
         anchors.rightMargin: scrollBar.width
         enabled: panelFlick.interactive && !root.confirmOpen
         acceptedButtons: Qt.NoButton
-        scrollGestureEnabled: false
+        scrollGestureEnabled: true
         onWheel: function(event) {
-          const step = event.angleDelta.y ? event.angleDelta.y / 120 * Style.space(96) : event.pixelDelta.y
+          const step = event.pixelDelta.y * 5 || event.angleDelta.y / 120 * Style.space(96)
           event.accepted = step !== 0
           if (step) panelFlick.contentY = Math.max(0, Math.min(panelFlick.contentHeight - panelFlick.height,
             panelFlick.contentY - step))
+        }
+      }
+
+      Rectangle {
+        id: footer
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: actions.sourceComponent ? actions.height + Style.space(12) : 0
+        color: Commons.Color.popups.background
+        clip: true
+
+        Loader {
+          id: actions
+          anchors.bottom: parent.bottom
+          width: parent.width
+          sourceComponent: {
+            if (root.view === "bootstrap") return bootstrapFooter
+            if (["incoming", "outgoing", "conflicts"].includes(root.view)
+                && !Dashboard.reviewing && root.review !== null && root.reviewTotals.files > 0)
+              return reviewFooter
+            return null
+          }
         }
       }
 
@@ -933,79 +1098,173 @@ Panel {
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
       }
+    }
+  }
 
-      // What the reviewed changes lead to, with the reason when it is held back.
-      Column {
-        visible: !Dashboard.reviewing && root.review !== null && ["incoming", "outgoing", "conflicts"].indexOf(root.view) >= 0
-          && root.reviewTotals.files > 0
-        width: parent.width
+  Component {
+    id: reviewFooter
+
+    Column {
+      spacing: Style.space(8)
+
+      PanelSeparator { foreground: root.foreground }
+
+      Notice {
+        visible: root.view === "incoming" && Dashboard.conflictCount > 0
+        icon: "󰀦"
+        tint: root.urgent
+        text: root.count("hold.conflicts", Dashboard.conflictCount)
+      }
+      Notice {
+        visible: root.view === "outgoing" && Dashboard.incomingCount > 0
+        icon: "󰋽"
+        tint: root.foreground
+        text: strings.t("hold.pullFirst")
+      }
+      Notice {
+        visible: root.view === "conflicts"
+        icon: "󰋽"
+        tint: root.foreground
+        text: root.otherPullCount > 0 ? root.count("hold.resolveAlsoPulls", root.otherPullCount) : strings.t("hold.choose")
+      }
+      Notice {
+        visible: root.view === "incoming" && Dashboard.conflictCount === 0
+        icon: "󰕌"
+        tint: root.dim
+        textColor: root.dim
+        text: strings.t(root.pullHeld ? "hold.paused" : root.writeCount ? "hold.undoable" : "hold.noWrites")
+      }
+
+      Row {
+        anchors.right: parent.right
         spacing: Style.space(8)
 
-        PanelSeparator { foreground: root.foreground }
-
-        Notice {
+        ActionButton {
           visible: root.view === "incoming" && Dashboard.conflictCount > 0
-          icon: "󰀦"
-          tint: root.urgent
-          text: root.count("hold.conflicts", Dashboard.conflictCount)
+          text: strings.t("action.reviewConflicts")
+          onClicked: root.go("conflicts")
         }
-        Notice {
+        ActionButton {
           visible: root.view === "outgoing" && Dashboard.incomingCount > 0
-          icon: "󰋽"
-          tint: root.foreground
-          text: strings.t("hold.pullFirst")
+          text: strings.t("action.reviewIncoming")
+          onClicked: root.go("incoming")
         }
-        Notice {
+        ActionButton {
+          visible: root.view === "incoming"
+          primary: true
+          enabled: Dashboard.conflictCount === 0 && !root.pullHeld && root.writeCount > 0 && Dashboard.acting === ""
+          iconText: "󰅢"
+          text: root.count("action.pullCount", root.writeCount)
+          onClicked: root.pull()
+        }
+        ActionButton {
+          visible: root.view === "outgoing"
+          primary: true
+          enabled: Dashboard.incomingCount === 0 && Dashboard.acting === ""
+          iconText: "󰅧"
+          text: strings.t("action.publish")
+          onClicked: root.publish()
+        }
+        ActionButton {
           visible: root.view === "conflicts"
-          icon: "󰋽"
-          tint: root.foreground
-          text: root.otherPullCount > 0 ? root.count("hold.resolveAlsoPulls", root.otherPullCount) : strings.t("hold.choose")
+          primary: true
+          enabled: root.allChosen && Dashboard.acting === ""
+          text: strings.t("action.resolve")
+          onClicked: root.resolve()
         }
-        Notice {
-          visible: root.view === "incoming" && Dashboard.conflictCount === 0
-          icon: "󰕌"
-          tint: root.dim
-          textColor: root.dim
-          text: strings.t(root.pullHeld ? "hold.paused" : root.writeCount ? "hold.undoable" : "hold.noWrites")
-        }
+      }
+    }
+  }
 
-        Row {
+  component FolderTile: CursorSurface {
+    id: tile
+    required property var app
+    readonly property string groupKey: app.name
+    property bool cursorTarget: true
+    function activate() {
+      if (current) root.closeFolder()
+      else root.selectFolder(app, false)
+    }
+    function drill() { activate() }
+    height: Style.space(48)
+    current: root.dotApp === groupKey
+    bordered: true
+    hasCursor: root.cursorActive && root.cursorItem === tile
+
+    Text {
+      id: glyph
+      textFormat: Text.PlainText
+      text: tile.current ? "󰝰" : "󰉋"
+      x: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      color: root.accent
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.icon
+    }
+    Text {
+      id: badge
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: root.n(tile.app.files.length)
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+    Text {
+      anchors.left: glyph.right
+      anchors.leftMargin: Style.space(9)
+      anchors.right: badge.left
+      anchors.rightMargin: Style.space(3)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: tile.groupKey
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.body
+      elide: Text.ElideRight
+    }
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: root.setCursor(tile)
+      onClicked: function(mouse) {
+        if (mouse.button === Qt.RightButton) root.editFolder(tile.app)
+        else tile.activate()
+      }
+    }
+  }
+
+  component FolderFiles: Column {
+    Repeater {
+      model: root.dotCurrent ? root.dotCurrent.files : []
+      PathRow {
+        required property var modelData
+        required property int index
+        readonly property var record: modelData.item
+        readonly property bool attention: !["tracked", "applied", "absent"].includes(record.state)
+        path: record.name
+        displayName: modelData.name
+        leadingIcon: record.directory ? "󰉋" : "󰈔"
+        detail: record.unsaved ? strings.t("state.unsaved") : attention ? record.state
+          : record.files > 1 ? root.count("dotfiles.files", record.files)
+          : root.dotfileGroups.length > 1 ? root.scopeLabel(record.scope) : ""
+        detailColor: attention ? root.urgent : record.unsaved ? root.accent : root.dim
+        onTriggered: root.openInEditor(path)
+        onHistoryRequested: root.go("pathHistory", path)
+
+        PanelSeparator {
+          visible: index > 0
+          anchors.top: parent.top
+          anchors.left: parent.left
           anchors.right: parent.right
-          spacing: Style.space(8)
-
-          ActionButton {
-            visible: root.view === "incoming" && Dashboard.conflictCount > 0
-            text: strings.t("action.reviewConflicts")
-            onClicked: root.go("conflicts")
-          }
-          ActionButton {
-            visible: root.view === "outgoing" && Dashboard.incomingCount > 0
-            text: strings.t("action.reviewIncoming")
-            onClicked: root.go("incoming")
-          }
-          ActionButton {
-            visible: root.view === "incoming"
-            primary: true
-            enabled: Dashboard.conflictCount === 0 && !root.pullHeld && root.writeCount > 0 && Dashboard.acting === ""
-            iconText: "󰅢"
-            text: root.count("action.pullCount", root.writeCount)
-            onClicked: root.pull()
-          }
-          ActionButton {
-            visible: root.view === "outgoing"
-            primary: true
-            enabled: Dashboard.incomingCount === 0 && Dashboard.acting === ""
-            iconText: "󰅧"
-            text: strings.t("action.publish")
-            onClicked: root.publish()
-          }
-          ActionButton {
-            visible: root.view === "conflicts"
-            primary: true
-            enabled: root.allChosen && Dashboard.acting === ""
-            text: strings.t("action.resolve")
-            onClicked: root.resolve()
-          }
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(10)
+          foreground: root.foreground
+          strength: 0.09
         }
       }
     }
@@ -1013,29 +1272,81 @@ Panel {
 
   Component {
     id: dotfilesView
-
     Column {
       spacing: Style.space(12)
-
+      LoadingRow { visible: !root.snapshot }
+      PanelSectionHeader {
+        visible: !!root.snapshot && root.dotSections.length === 0
+        text: strings.t("dots.empty")
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+      }
+      NavRow {
+        visible: root.choosingFolder
+        icon: "󰁍"
+        title: strings.t("dots.folders")
+        caption: strings.t("dots.back")
+        titleColor: root.accent
+        drillable: false
+        onTriggered: root.closeFolder()
+      }
       Repeater {
-        model: root.dotfileGroups
-
-        Section {
+        model: root.choosingFolder && root.dotCurrent ? root.dotCurrent.folders : []
+        NavRow {
+          required property string modelData
+          icon: "󰉋"
+          title: modelData
+          onTriggered: root.openInEditor(modelData)
+        }
+      }
+      Repeater {
+        model: root.choosingFolder ? [] : root.dotSections
+        Column {
+          id: section
           required property var modelData
-          title: root.scopeLabel(modelData.scope) + " · " + root.n(modelData.items.length)
-          spacing: Style.space(1)
-
+          width: parent.width
+          spacing: Style.space(6)
+          PanelSectionHeader {
+            text: strings.t("dots." + section.modelData.id) + " · " + root.n(section.modelData.count)
+            color: root.accent
+            fontFamily: root.fontFamily
+          }
           Repeater {
-            model: modelData.items
-            PathRow {
+            model: section.modelData.rows
+            Column {
+              id: band
               required property var modelData
-              readonly property bool attention: ["tracked", "applied", "absent"].indexOf(modelData.state) < 0
-              path: modelData.name
-              detail: modelData.unsaved ? strings.t("state.unsaved") : attention ? modelData.state
-                : modelData.files > 1 ? root.count("dotfiles.files", modelData.files) : ""
-              detailColor: attention ? root.urgent : modelData.unsaved ? root.accent : root.dim
-              onTriggered: root.openInEditor(modelData.name)
-              onHistoryRequested: root.go("pathHistory", modelData.name)
+              readonly property bool selected: modelData.some(app => app.name === root.dotApp)
+              width: section.width
+              spacing: Style.space(4)
+              Row {
+                id: tiles
+                width: band.width
+                spacing: Style.space(6)
+                Repeater {
+                  model: band.modelData
+                  FolderTile {
+                    required property var modelData
+                    app: modelData
+                    width: Math.floor((tiles.width - tiles.spacing) / 2)
+                  }
+                }
+              }
+              Loader {
+                width: band.width
+                active: band.selected
+                visible: active
+                sourceComponent: Rectangle {
+                  color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.06)
+                  radius: Style.cornerRadius
+                  implicitHeight: entries.implicitHeight + Style.space(12)
+                  FolderFiles {
+                    id: entries
+                    anchors.centerIn: parent
+                    width: parent.width - Style.space(12)
+                  }
+                }
+              }
             }
           }
         }
@@ -1277,6 +1588,14 @@ Panel {
           }
         }
       }
+    }
+  }
+
+  Component {
+    id: bootstrapFooter
+
+    Column {
+      spacing: Style.space(14)
 
       PanelSeparator { foreground: root.foreground }
 
@@ -1550,6 +1869,8 @@ Panel {
   component PathRow: CursorSurface {
     id: pathRow
     property string path: ""
+    property string displayName: ""
+    property string leadingIcon: ""
     property string detail: ""
     property color detailColor: root.dim
     property bool cursorTarget: true
@@ -1559,7 +1880,6 @@ Panel {
     function activate() { pathRow.triggered() }
     function drill() { pathRow.historyRequested() }
 
-    readonly property string folder: root.dirName(path)
     hasCursor: root.cursorActive && root.cursorItem === pathRow
     foreground: root.foreground
     width: parent ? parent.width : 0
@@ -1574,26 +1894,24 @@ Panel {
     }
 
     Text {
-      id: folderText
-      textFormat: Text.PlainText
+      id: fileIcon
       x: Style.space(10)
       anchors.verticalCenter: parent.verticalCenter
-      width: Math.min(implicitWidth, Math.max(0, detailText.x - x - nameText.implicitWidth - Style.space(12)))
-      text: pathRow.folder !== "" ? pathRow.folder + "/" : ""
+      textFormat: Text.PlainText
+      text: pathRow.leadingIcon
       color: root.dim
       font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-      elide: Text.ElideLeft
-      horizontalAlignment: Text.AlignRight
+      font.pixelSize: Style.font.bodySmall
+      width: Style.space(22)
     }
 
     Text {
       id: nameText
       textFormat: Text.PlainText
-      anchors.left: folderText.right
+      anchors.left: fileIcon.right
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(implicitWidth, Math.max(0, detailText.x - x - Style.space(12)))
-      text: root.baseName(pathRow.path)
+      text: pathRow.displayName
       color: root.foreground
       font.family: root.fontFamily
       font.pixelSize: Style.font.body

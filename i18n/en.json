@@ -1,4 +1,12 @@
 {
+  "dots.folders": "Open folder in editor",
+  "dots.back": "All folders",
+  "dots.filter": "Filter dotfiles",
+  "dots.empty": "No matching dotfiles",
+  "dots.desktop": "Desktop & appearance",
+  "dots.development": "Development",
+  "dots.shell": "Shell & terminal",
+  "dots.other": "Other",
   "bar.loading": "Mise · loading",
   "bar.title": "Mise",
   "bar.problem": "needs attention",
