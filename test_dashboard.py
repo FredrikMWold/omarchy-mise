@@ -168,6 +168,24 @@ class ParsingTests(unittest.TestCase):
                          [("update", "b4df82c", "latest", "pending"),
                           ("create", "missing", "installed (any version)", "pending")])
 
+    def test_vicinae_updates_distinguish_unversioned_and_missing_bundles(self):
+        plan = {"resources": [
+            {"id": {"kind": "package", "name": f"vicinae:owner/repo/{name}"}, "action": "create",
+             "current": "missing", "desired": "installed (any version)"}
+            for name in ("git-editor", "npm", "absent")
+        ]}
+        with tempfile.TemporaryDirectory() as data:
+            for name in ("git-editor", "npm"):
+                bundle = Path(data) / "vicinae/extensions" / name
+                bundle.mkdir(parents=True)
+                (bundle / ".mise-vicinae").write_text(f"owner/repo/{name}")
+            (bundle / ".mise-vicinae-tree").write_text("abcdef123456")
+            client = Client()
+            client.env = {**client.env, "XDG_DATA_HOME": data}
+            rows = client.bootstrap_rows({}, plan, {})
+        self.assertEqual([(row["action"], row["current"]) for row in rows],
+                         [("update", "unversioned"), ("update", "abcdef1"), ("create", "missing")])
+
     def test_outdated_herdr_mods_are_pending_updates(self):
         plan = {"resources": [
             {"id": {"kind": "package", "name": f"herdr:{name}"}, "action": "create",

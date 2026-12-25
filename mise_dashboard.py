@@ -476,6 +476,20 @@ class Client:
         except DashboardError:
             return None
 
+    def vicinae_revision(self, package):
+        parts = package.split("/")
+        if len(parts) != 3 or not re.fullmatch(r"[\w-][\w.-]*", parts[-1]):
+            return None
+        data = Path(self.env.get("XDG_DATA_HOME") or self.home / ".local/share")
+        bundle = data / "vicinae/extensions" / parts[-1]
+        try:
+            if bundle.is_symlink() or (bundle / ".mise-vicinae").read_text().rstrip() != package:
+                return None
+            tree = bundle / ".mise-vicinae-tree"
+            return tree.read_text()[:7] if tree.is_file() else "unversioned"
+        except OSError:
+            return None
+
     def omarchy_settings(self):
         if not self.has_omarchy_settings:
             return []
@@ -536,7 +550,7 @@ class Client:
                     append_repo(name, repo, item)
                     continue
             current, desired, action = item.get("current", ""), item.get("desired", ""), item["action"]
-            # The omarchy-plugin and herdr package managers report a checkout behind its origin as missing.
+            # Package providers report outdated installations as missing.
             if kind == "package" and current == "missing":
                 revision = None
                 manager, _, package = name.partition(":")
@@ -546,6 +560,8 @@ class Client:
                     revision = installed_plugins.get(self.plugin_key(package))
                 elif manager == "herdr":
                     revision = self.herdr_mod_revision(package)
+                elif manager == "vicinae":
+                    revision = self.vicinae_revision(package)
                 if revision is not None:
                     current, desired, action = revision, "latest", "update"
             append(kind, name, current, desired, action)
