@@ -44,9 +44,11 @@ labelled with the scope it came from, so the same plugin works on any machine.
 | Undo a pull | In the panel | Confirmation; only for the pull just made |
 | Bootstrap | In the panel | Confirms the preview, then rechecks it under the action lock before applying |
 
-Bootstrap runs as your user and reports each stage in the panel. For sudo
-steps mise can use an existing `SUDO_ASKPASS` helper or the installed GCR
-graphical prompt. The widget never handles passwords. Hooks and package
+Bootstrap runs as your user and reports each stage in the panel. Only during
+apply, a local `sudo` adapter routes package commands from mise and its
+providers to polkit (`pkexec`). It never handles passwords or changes terminal
+sudo. Unsupported sudo options fail rather than silently changing their meaning.
+Hooks and package
 helpers that require terminal input must be run separately; the widget does
 not automatically answer their prompts or retry a partially applied bootstrap.
 

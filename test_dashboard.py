@@ -379,7 +379,7 @@ class SafetyTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, client.state_dir)
         client.env.pop("SUDO_ASKPASS", None)
         with patch.object(client, "call", return_value=("", "")) as preview, \
-                patch.object(client, "json", return_value={}), patch("os.access", return_value=True), \
+                patch.object(client, "json", return_value={}), \
                 patch("subprocess.Popen") as apply, contextlib.redirect_stderr(io.StringIO()) as progress:
             process = apply.return_value.__enter__.return_value
             process.stdout = io.StringIO("mise bootstrap: tools\nprivate output\n")
@@ -392,8 +392,59 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual(invocation.args, ("bootstrap", "--skip-dirty", "--dry-run"))
         self.assertEqual(apply.call_args.args[0], client.command + ["bootstrap", "--skip-dirty"])
         self.assertEqual(apply.call_args.kwargs["stdin"], subprocess.DEVNULL)
-        self.assertEqual(apply.call_args.kwargs["env"]["SUDO_ASKPASS"], "/usr/lib/gcr4-ssh-askpass")
-        self.assertNotIn("SUDO_ASKPASS", client.env)
+        env = apply.call_args.kwargs["env"]
+        self.assertEqual(env["SUDO_ASKPASS"], "/usr/bin/false")
+        self.assertEqual(shutil.which("sudo", path=env["PATH"]), str(SCRIPT.resolve().parent / "polkit/sudo"))
+        self.assertNotEqual(env["PATH"], client.env["PATH"])
+
+    def test_bootstrap_package_elevation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, body in [("omarchy-shell", "exit 0"), ("pkexec", 'printf "%s\\n" "$@"; exit 126')]:
+                stub = Path(directory) / name
+                stub.write_text("#!/bin/sh\n" + body + "\n")
+                stub.chmod(0o700)
+            env = {"PATH": f"{SCRIPT.resolve().parent}/polkit:{directory}"}
+            for flags in [[], ["-A", "--"], ["-k"]]:
+                result = subprocess.run(["sudo", *flags, "pacman", "-S", "--", "example"],
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 126)
+                self.assertEqual(result.stdout.splitlines(), ["/usr/bin/pacman", "-S", "--", "example"])
+
+    @unittest.skipUnless(shutil.which("mise"), "mise is required")
+    def test_bootstrap_dispatches_noninteractive_pacman_and_aur_to_polkit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            client = Client()
+            client.state_dir = client.home = root
+            client.env = {"HOME": directory, "PATH": f"{directory}:/usr/bin",
+                          "MISE_CONFIG_FILE": str(root / "config.toml"), "MISE_HISTORY_ENABLED": "false"}
+            (root / "config.toml").touch()
+            for name, body in {
+                "pacman": """case $1 in
+                    -Q) echo "error: package 'mise-fixture' was not found" >&2; exit 1 ;;
+                    -Qm|-Qi) exit 0 ;;
+                    -T) echo mise-fixture; exit 127 ;;
+                    *) exit 1 ;;
+                esac""",
+                "yay": 'exec sudo pacman "$@"',
+                "omarchy-shell": "exit 0",
+                "pkexec": 'echo "$*" >> "$HOME/requests"; exit 126',
+            }.items():
+                (root / name).write_text("#!/bin/sh\n" + body + "\n")
+                (root / name).chmod(0o700)
+            with patch.object(client, "preview", return_value={"token": "ok"}), patch("subprocess.Popen") as proc:
+                proc.return_value.__enter__.return_value.stdout = io.StringIO()
+                client.bootstrap("ok")
+                env = proc.call_args.kwargs["env"]
+            for manager in ("pacman", "aur"):
+                result = subprocess.run(["mise", "bootstrap", "packages", "apply", "--yes", f"{manager}:mise-fixture"],
+                                        env=env, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+            requests = (root / "requests").read_text().splitlines()
+            self.assertEqual(len(requests), 2)
+            for request in requests:
+                self.assertTrue(request.startswith("/usr/bin/pacman -S "))
+                self.assertIn("mise-fixture", request)
 
     def test_noninteractive_bootstrap_failure_is_reported_without_retry(self):
         client = Client()
@@ -402,12 +453,13 @@ class SafetyTests(unittest.TestCase):
             client.env["SUDO_ASKPASS"] = "/existing/helper"
             client.command = [sys.executable, "-c", """
 import os, sys
-assert os.environ["SUDO_ASKPASS"] == "/existing/helper"
+assert os.environ["SUDO_ASKPASS"] == "/usr/bin/false"
 assert sys.stdin.read() == ""
 print("mise ERROR cannot apply", file=sys.stderr)
 sys.exit(1)
 """]
             result = client.act("bootstrap", "ok")
+            self.assertEqual(client.env["SUDO_ASKPASS"], "/existing/helper")
             self.assertEqual(result["state"], "failed")
             self.assertEqual(result["message"], "mise ERROR cannot apply")
             self.assertEqual(json.loads((client.state_dir / "last-action.json").read_text()), result)

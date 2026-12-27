@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# mise, makepkg and yay use different sudo flags for the same pacman operations.
+while [[ $1 == -A || $1 == -k ]]; do shift; done
+if [[ $1 == -- ]]; then shift; fi
+case $1 in
+  -v) program=/usr/bin/true ;;
+  -*|"") echo "Unsupported sudo option for mise bootstrap: $1" >&2; exit 1 ;;
+  /*) program=$1 ;;
+  *) program=/usr/bin/$1 ;;
+esac
+shift
+cmd=("$program" "$@")
+omarchy-shell -q omarchy.polkit expect "${cmd[*]}" "Mise bootstrap needs to apply system changes"
+exec pkexec "${cmd[@]}"

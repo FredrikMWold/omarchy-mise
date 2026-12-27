@@ -1083,12 +1083,12 @@ class Client:
         if not token or self.preview()["token"] != token:
             raise DashboardError("Bootstrap changed. Review the new preview before applying.")
         env = self.env.copy()
-        # mise uses sudo -A without a TTY. Only sudo and the system helper handle authentication.
-        if not env.get("SUDO_ASKPASS"):
-            for helper in ("/usr/lib/gcr4-ssh-askpass", "/usr/lib/gcr-ssh-askpass"):
-                if os.access(helper, os.X_OK):
-                    env["SUDO_ASKPASS"] = helper
-                    break
+        # Only the confirmed bootstrap and its providers see the polkit adapter.
+        adapter = Path(__file__).resolve().parent / "polkit"
+        env["PATH"] = f"{adapter}:{env.get('PATH', os.defpath)}"
+        # mise requires an askpass path to dispatch non-TTY pacman/yay requests.
+        # The adapter uses polkit; a direct sudo -A must never collect a password.
+        env["SUDO_ASKPASS"] = "/usr/bin/false"
         self.record_action("bootstrap", "running")
         try:
             with subprocess.Popen(self.command + ["bootstrap", "--skip-dirty"], env=env, cwd=self.home,
