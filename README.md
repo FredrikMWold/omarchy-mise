@@ -58,6 +58,12 @@ and applies incoming changes when nothing conflicts. The panel shows the mode,
 offers a one-off check (`mise dot sync --fetch-only`), and handles whatever
 mise holds back, such as conflicts. It runs no sync timer of its own.
 
+When a fetch is overdue, the panel checks the last two sync outcomes in the
+user journal for `dev.mise.mise-history.service`. Repeated failures turn the
+bar indicator urgent, even for lock failures missing from `mise dot status`.
+Without journal access, a fetch three intervals late (at least 30 minutes)
+also triggers a warning. Manual sync is exempt.
+
 ## Keyboard
 
 `j`/`k` or arrows move, `Enter` activates (opens a dotfile in your editor), `l`

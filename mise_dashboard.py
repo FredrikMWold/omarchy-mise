@@ -100,6 +100,32 @@ def run(command, *, env=None, timeout=60, cwd=None, merge=False):
         return stdout, stderr
 
 
+def sync_warning(sync, interval, checked_at):
+    if not sync.get("origin") or sync.get("mode") not in ("sync", "fetch-only"):
+        return None
+    if (sync.get("consecutive_failures") or 0) >= 2:
+        return "failed"
+    if not sync.get("last_fetch"):
+        return None
+    fetched = datetime.datetime.fromisoformat(sync["last_fetch"])
+    age = (datetime.datetime.fromisoformat(checked_at) - fetched).total_seconds()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smhd])", interval or "")
+    seconds = float(match[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]] if match else 900
+    if not seconds or age <= seconds:
+        return None
+
+    # Lock contention happens before mise can write sync.last_error.
+    with contextlib.suppress(DashboardError, OSError, subprocess.TimeoutExpired):
+        output, _ = run(["journalctl", "--user", "-u", "dev.mise.mise-history.service",
+                         "--since", f"@{int(fetched.timestamp()) + 1}", "--no-pager", "-o", "cat",
+                         "-n", "2", "-g", "^mise history watch: (could not synchronize:|synchronized:)"],
+                        timeout=2)
+        events = output.splitlines()
+        if len(events) == 2 and all(line.startswith("mise history watch: could not synchronize:") for line in events):
+            return "locked" if all("another setup sync or pull is running" in line for line in events) else "failed"
+    return "stale" if age >= max(1800, 3 * seconds) else None
+
+
 def conflict_entries(sync):
     """mise reports each conflict as [path, reason]."""
     result = []
@@ -799,6 +825,8 @@ class Client:
             data["checkpoints"] = checkpoints
         data["fetch_interval"] = collect("Settings", lambda: first_line(
             self.call("settings", "get", "history.fetch_interval")[0]))
+        data["sync_warning"] = collect("Sync health", lambda: sync_warning(
+            data["history"].get("sync") or {}, data["fetch_interval"], data["checked_at"]))
         result_path = self.state_dir / "last-action.json"
         if result_path.exists():
             def read_result():

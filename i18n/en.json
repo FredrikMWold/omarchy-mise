@@ -1,4 +1,7 @@
 {
+  "sync.warning.locked": "Repeated sync attempts were blocked by the mise sync lock. Check the watcher journal.",
+  "sync.warning.failed": "The mise watcher failed to synchronize repeatedly. Check the watcher journal.",
+  "sync.warning.stale": "The last successful fetch is overdue. Check the mise watcher and network connection.",
   "dots.folders": "Open folder in editor",
   "dots.back": "All folders",
   "dots.filter": "Filter dotfiles",

@@ -3,11 +3,14 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Commons as Commons
 
 // Shared state for every bar instance. Each request runs the bounded Python
 // adapter; snapshots and reviews are read-only, actions are explicit.
 Item {
   id: root
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   property var snapshot: null
   property bool configured: false
@@ -62,7 +65,8 @@ Item {
   readonly property bool previewStale: !bootstrapPreview || !bootstrapPreview.token || previewFingerprint === ""
     || bootstrapPreview.fingerprint !== previewFingerprint
   readonly property bool declarationsChanged: sync.declarations_changed === true
-  readonly property var syncProblems: [sync.last_error, sync.application_failure, sync.validation_error, history.unavailable]
+  readonly property var syncProblems: [sync.last_error, sync.application_failure, sync.validation_error, history.unavailable,
+    snapshot && snapshot.sync_warning ? strings.t("sync.warning." + snapshot.sync_warning) : ""]
     .filter(function(value) { return !!value }).map(function(value) {
       return typeof value === "object" ? JSON.stringify(value) : String(value)
     })

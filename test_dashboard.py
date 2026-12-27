@@ -17,6 +17,30 @@ SCRIPT = Path(__file__).with_name("mise_dashboard.py")
 
 
 class ParsingTests(unittest.TestCase):
+    def test_watcher_lock_failures_before_status_update(self):
+        from mise_dashboard import sync_warning
+        sync = {"origin": "repo", "mode": "sync", "last_fetch": "2026-12-26T03:52:05+01:00"}
+        failure = "mise history watch: could not synchronize: another setup sync or pull is running\n"
+        success = "mise history watch: synchronized: nothing new to publish\n"
+        with patch("mise_dashboard.run", return_value=(failure * 2, "")) as journal:
+            self.assertEqual(sync_warning(sync, "15m", "2026-12-26T04:09:05+01:00"), "locked")
+            journal.return_value = (success + failure, "")
+            self.assertIsNone(sync_warning(sync, "15m", "2026-12-26T04:09:05+01:00"))
+            journal.reset_mock()
+            sync["last_fetch"] = "2026-12-26T04:09:06+01:00"
+            self.assertIsNone(sync_warning(sync, "15m", "2026-12-26T04:10:00+01:00"))
+            journal.assert_not_called()
+
+    def test_stale_fetch_without_journal_respects_mode_and_interval(self):
+        from mise_dashboard import sync_warning
+        sync = {"origin": "repo", "mode": "sync", "last_fetch": "2026-12-26T03:00:00Z"}
+        now = "2026-12-26T04:00:00Z"
+        with patch("mise_dashboard.run", side_effect=OSError):
+            self.assertEqual(sync_warning(sync, "15m", now), "stale")
+            self.assertIsNone(sync_warning(sync, "1h", now))
+            self.assertIsNone(sync_warning(dict(sync, mode="manual"), "15m", now))
+            self.assertEqual(sync_warning(dict(sync, consecutive_failures=2), "1h", now), "failed")
+
     def test_native_plan_overrides_git_and_includes_paths_without_patches(self):
         client = Client()
         paths = [{"path": str(client.home / "file"), "action": "permissions"},
