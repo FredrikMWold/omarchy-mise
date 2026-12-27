@@ -146,7 +146,8 @@ Item {
     if (recentAction && recentAction.state === "running") return
     previewError = ""
     previewProcess.fingerprint = previewFingerprint
-    previewProcess.command = ["python3", script, "preview"]
+    previewProcess.manual = force
+    previewProcess.command = ["python3", script, "preview"].concat(force ? ["--fresh"] : [])
     previewProcess.running = true
   }
 
@@ -201,6 +202,7 @@ Item {
 
   Process {
     id: previewProcess
+    property bool manual: false
     property string fingerprint: ""
     property string output: ""
     stdout: StdioCollector { onStreamFinished: previewProcess.output = text }
@@ -209,6 +211,7 @@ Item {
       try {
         root.freshPreview = root.parse(previewProcess.output)
         root.failedFingerprint = ""
+        if (previewProcess.manual) root.refresh()
       } catch (error) {
         root.previewError = String(error.message || error)
         root.failedFingerprint = previewProcess.fingerprint

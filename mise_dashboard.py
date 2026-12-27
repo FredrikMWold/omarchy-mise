@@ -954,6 +954,17 @@ class Client:
                 raise DashboardError("Another mise action from this panel is still running") from error
             yield
 
+    def expire_provider_heads(self):
+        # The providers use mtime for freshness. Keep their last known HEAD for offline fallback.
+        cache = Path(self.env.get("XDG_CACHE_HOME") or self.home / ".cache")
+        for provider, pattern in (("mise-omarchy-plugins", r"[0-9a-f]{32}"),
+                                  ("mise-herdr", r"[0-9a-f]{32}"),
+                                  ("mise-pkgbuild", r".+\.head")):
+            for entry in (cache / provider).glob("*"):
+                if re.fullmatch(pattern, entry.name) and not entry.is_symlink() and entry.is_file():
+                    with contextlib.suppress(FileNotFoundError):
+                        os.utime(entry, (0, 0), follow_symlinks=False)
+
     def fetch(self):
         error = None
         try:
@@ -961,6 +972,7 @@ class Client:
                 self.call("dot", "sync", "--fetch-only", timeout=90)
         except (DashboardError, OSError) as failure:
             error = first_line(clean(failure)) or clean(failure)
+        self.expire_provider_heads()
         data = self.snapshot()
         data["fetch_error"] = error
         return data
@@ -1142,11 +1154,14 @@ def main():
     parser.add_argument("command", choices=("snapshot", "fetch", "review", "act", "preview"))
     parser.add_argument("kind", nargs="?")
     parser.add_argument("argument", nargs="?")
+    parser.add_argument("--fresh", action="store_true")
     args = parser.parse_args()
     try:
         client = Client()
         if args.command == "preview":
             client.sources()
+            if args.fresh:
+                client.expire_provider_heads()
             data = client.preview()
         elif args.command == "review":
             client.sources()

@@ -41,6 +41,30 @@ class ParsingTests(unittest.TestCase):
             self.assertIsNone(sync_warning(dict(sync, mode="manual"), "15m", now))
             self.assertEqual(sync_warning(dict(sync, consecutive_failures=2), "1h", now), "failed")
 
+    def test_manual_checks_expire_only_provider_heads(self):
+        from mise_dashboard import main
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+            heads = [Path(directory, provider, "a" * 32) for provider in ("mise-omarchy-plugins", "mise-herdr")]
+            heads.append(Path(directory, "mise-pkgbuild", "example.head"))
+            other = heads[-1].with_suffix(".head.tmp")
+            for path in heads + [other]:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("saved")
+
+            with patch.object(Client, "sources"), patch.object(Client, "call"), \
+                    patch.object(Client, "operation_lock", contextlib.nullcontext), \
+                    patch.object(Client, "snapshot", return_value={}), \
+                    patch.object(Client, "preview", return_value={}), contextlib.redirect_stdout(io.StringIO()):
+                for args in (["preview"], ["preview", "--fresh"], ["fetch"]):
+                    for path in heads:
+                        path.touch()
+                    with patch.object(sys, "argv", ["dashboard", *args]):
+                        self.assertEqual(main(), 0)
+                    for path in heads:
+                        self.assertEqual(path.stat().st_mtime == 0, args != ["preview"], args)
+            self.assertGreater(other.stat().st_mtime, 0)
+            self.assertTrue(all(path.read_text() == "saved" for path in heads))
+
     def test_native_plan_overrides_git_and_includes_paths_without_patches(self):
         client = Client()
         paths = [{"path": str(client.home / "file"), "action": "permissions"},
