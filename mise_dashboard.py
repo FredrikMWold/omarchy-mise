@@ -747,6 +747,31 @@ class Client:
 
     # Snapshot -----------------------------------------------------------------------
 
+    def snapshot_changes(self, dot, refs, *, fresh=False):
+        """Only snapshots may reuse a comparison: even a dry-run pull takes sync.lock."""
+        history = dot.get("history") or {}
+        if not refs:
+            return self.sync_changes(history, refs)
+        state = {key: history.get(key) for key in (
+            "history_repo", "latest", "unsaved", "pending_operations", "unavailable")}
+        sync = history.get("sync") or {}
+        state["sync"] = {key: sync.get(key) for key in (
+            "origin", "branch", "mode", "pending_applications", "conflicts",
+            "declarations_changed", "last_apply", "application_failure", "validation_error")}
+        fingerprint = self.fingerprint(state, list(refs[1:]), dot)
+        path = self.state_dir / "pull-preview.json"
+        if not fresh:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, DashboardError):
+                if path.stat().st_size <= MAX_OUTPUT:
+                    cached = sanitize(json.loads(path.read_text()))
+                    if cached["fingerprint"] == fingerprint:
+                        return cached["changes"]
+
+        changes = self.sync_changes(history, refs)
+        with contextlib.suppress(OSError):
+            self.save_preview("pull-preview", {"fingerprint": fingerprint, "changes": changes})
+        return changes
+
     def dotfile_row(self, item, unsaved=()):
         origin = item.get("origin") or {}
         config = origin.get("config", "")
@@ -776,7 +801,7 @@ class Client:
                 if item["name"] and item["state"] not in ("tracked", "applied", "absent", "orphaned")
                 and ("dotfile", item["name"]) not in listed]
 
-    def snapshot(self):
+    def snapshot(self, *, fresh=False):
         data = {"checked_at": datetime.datetime.now().astimezone().isoformat(),
                 "errors": [], "configs": [], "dotfiles": [], "resources": [],
                 "history": {}, "checkpoints": [], "profiles": [], "changes": None,
@@ -802,7 +827,8 @@ class Client:
                        for item in history.get("unsaved") or []}
             for item in rows(dot.get("files", []) + dot.get("edits", []) + dot.get("orphaned", []), "dotfiles"):
                 data["dotfiles"].append(self.dotfile_row(item, unsaved))
-            data["changes"] = collect("Origin comparison", lambda: self.sync_changes(history, self.history_refs(history)))
+            data["changes"] = collect("Origin comparison", lambda: self.snapshot_changes(
+                dot, self.history_refs(history), fresh=fresh))
         status = collect("Bootstrap status", lambda: self.json("bootstrap", "status", "--json"))
         settings = collect("Omarchy settings", self.omarchy_settings)
         if status is not None and self.has_omarchy_settings and settings is not None:
@@ -867,12 +893,15 @@ class Client:
                       checked_at=datetime.datetime.now().astimezone().isoformat())
         reviewed = [fingerprint, result["stages"], result["warnings"]]
         result["token"] = hashlib.sha256(json.dumps(reviewed, sort_keys=True).encode()).hexdigest()
+        self.save_preview("bootstrap-preview", result)
+        return result
+
+    def save_preview(self, name, result):
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary = self.state_dir / f"bootstrap-preview.{os.getpid()}.tmp"
+        temporary = self.state_dir / f"{name}.{os.getpid()}.tmp"
         with open(temporary, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
             json.dump(result, stream)
-        temporary.replace(self.state_dir / "bootstrap-preview.json")
-        return result
+        temporary.replace(self.state_dir / f"{name}.json")
 
     def history_repo(self):
         if not hasattr(self, "_history_repo"):
@@ -973,7 +1002,7 @@ class Client:
         except (DashboardError, OSError) as failure:
             error = first_line(clean(failure)) or clean(failure)
         self.expire_provider_heads()
-        data = self.snapshot()
+        data = self.snapshot(fresh=True)
         data["fetch_error"] = error
         return data
 

@@ -17,6 +17,32 @@ SCRIPT = Path(__file__).with_name("mise_dashboard.py")
 
 
 class ParsingTests(unittest.TestCase):
+    def test_snapshot_reuses_pull_preview_but_review_stays_live(self):
+        history = {"sync": {"origin": "repo"}, "health": {"updated_at": "before"}}
+        dot = {"history": history}
+        refs = (Path("repo"), "local", "remote")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(Client, "json", return_value={"paths": [{"path": "~/a", "action": "write"}]}) as pull, \
+                patch.object(Client, "tree_changes", return_value=[]):
+            def snapshot():
+                client = Client()
+                client.state_dir = Path(directory)
+                return client.snapshot_changes(dot, refs)
+
+            first = snapshot()
+            history["health"]["updated_at"] = "after"
+            self.assertEqual(snapshot(), first)
+            pull.assert_called_once_with("dot", "pull", "--dry-run", "--json")
+            pull.return_value = {"paths": []}
+            self.assertFalse(Client().sync_changes(history, refs)["incoming"])
+            history["unsaved"] = ["~/a"]
+            self.assertFalse(snapshot()["incoming"])
+            refs = (Path("repo"), "local", "new-remote")
+            snapshot()
+            history["sync"]["pending_applications"] = ["~/b"]
+            snapshot()
+            self.assertEqual(pull.call_count, 5)
+
     def test_watcher_lock_failures_before_status_update(self):
         from mise_dashboard import sync_warning
         sync = {"origin": "repo", "mode": "sync", "last_fetch": "2026-12-26T03:52:05+01:00"}
