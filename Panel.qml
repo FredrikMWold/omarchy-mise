@@ -2282,7 +2282,7 @@ Panel {
     id: previewStage
     property var stage: null
     readonly property bool changing: stage && stage.status === "change"
-    readonly property color tint: changing ? root.accent : root.foreground
+    readonly property color tint: stage?.removal ? root.urgent : changing ? root.accent : root.foreground
     width: parent ? parent.width : 0
     implicitHeight: stageColumn.implicitHeight + Style.space(16)
     color: Util.alpha(tint, changing ? 0.06 : 0.03)
@@ -2329,8 +2329,8 @@ Panel {
 
           Text {
             textFormat: Text.PlainText
-            text: "+"
-            color: root.accent
+            text: previewStage.stage.removal ? "−" : "+"
+            color: previewStage.tint
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             font.bold: true
@@ -2447,7 +2447,8 @@ Panel {
     id: resourceRow
     property var resource: null
     readonly property string resourceState: resource ? resource.state : ""
-    readonly property color tint: resourceState === "pending" ? root.accent : resourceState === "unknown" ? root.urgent : root.dim
+    readonly property bool removal: resource?.action === "remove"
+    readonly property color tint: removal || resourceState === "unknown" ? root.urgent : resourceState === "pending" ? root.accent : root.dim
     width: parent ? parent.width : 0
     implicitHeight: resourceLayout.implicitHeight + Style.space(8)
 
@@ -2462,7 +2463,7 @@ Panel {
 
       Text {
         textFormat: Text.PlainText
-        text: ({ ok: "󰄬", pending: "󰐕", unknown: "󰀦", always: "󰑐", "on-demand": "󰇚" })[resourceRow.resourceState] || "·"
+        text: resourceRow.removal ? "−" : ({ ok: "󰄬", pending: "󰐕", unknown: "󰀦", always: "󰑐", "on-demand": "󰇚" })[resourceRow.resourceState] || "·"
         color: resourceRow.tint
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall

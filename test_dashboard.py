@@ -447,6 +447,36 @@ class SafetyTests(unittest.TestCase):
                 client.act("bootstrap", token)
         apply.assert_not_called()
 
+    def test_prune_hooks_preview_named_removals_and_reject_changed_candidates(self):
+        client = Client()
+        command = "mise bootstrap packages prune --manager vicinae --yes"
+        plan = {"resources": [
+            {"id": {"kind": "hook", "name": f"final:{i}"}, "action": "run", "desired": text}
+            for i, text in enumerate([command, command + " && something-else"])
+        ]}
+        candidate = "vicinae:store/example"
+
+        def call(*args, **kwargs):
+            if args == ("bootstrap", "--skip-dirty", "--dry-run"):
+                return "mise bootstrap: final hooks\n", ""
+            self.assertEqual(args, ("bootstrap", "packages", "prune", "--manager", "vicinae", "--dry-run"))
+            return f"remove {candidate}@\n", ""
+
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.Popen") as apply, \
+                patch.object(client, "json", side_effect=lambda *a: plan if a[1] == "plan" else {}), \
+                patch.object(client, "call", side_effect=call):
+            client.state_dir = Path(directory)
+            resources = client.bootstrap_rows({}, client.bootstrap_plan(), {})
+            pending = [row for row in resources if row["state"] == "pending"]
+            self.assertEqual([(row["name"], row["action"]) for row in pending], [(candidate, "remove")])
+            preview = client.preview()
+            self.assertEqual(preview["stages"][-1]["changes"], ["Remove " + candidate])
+            self.assertEqual(preview["totals"]["items"], 1)
+            candidate = "vicinae:store/different"
+            with self.assertRaisesRegex(DashboardError, "Review"):
+                client.act("bootstrap", preview["token"])
+        apply.assert_not_called()
+
     def test_bootstrap_preview_and_apply_skip_dirty_checkouts(self):
         client = Client()
         client.state_dir = Path(tempfile.mkdtemp())

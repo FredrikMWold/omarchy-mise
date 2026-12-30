@@ -255,7 +255,8 @@ def parse_log(text):
     return lines
 
 
-PREVIEW_VERSION = 2
+PREVIEW_VERSION = 3
+PRUNE_HOOK = re.compile(r"mise bootstrap packages prune --manager ([a-z0-9][a-z0-9_-]*) --yes")
 CHANGE = re.compile(r"\[dry-run\]|\bdry run\b.*\bwould\b|\bwould (install|update|remove|start|stop|enable|"
                     r"disable|create|clone|link|apply|set|restart|change|delete|write|uninstall)\b", re.I)
 SAME = re.compile(r"\balready\b|\ball (files|tools|edits) are\b|\bno changes\b|\bup to date\b|"
@@ -269,7 +270,7 @@ def plural(text):
                   lambda m: f"{m.group(1)} {m.group(2)}{'' if m.group(1) == '1' else 's'}", text)
 
 
-def parse_preview(text):
+def parse_preview(text, removals=()):
     """Group a `mise bootstrap --dry-run` log into stages a person can scan.
 
     Each stage is `change` (something would be installed or updated), `runs`
@@ -340,11 +341,15 @@ def parse_preview(text):
     finish()
     stages = [item for item in stages if item["title"] != "Preparing"
               or any(item[key] for key in ("changes", "same", "commands", "notes"))]
+    if removals:
+        stages.append({"title": "Package removals", "changes": ["Remove " + name for name in removals],
+                       "commands": [], "notes": [], "same": [], "removal": True})
     for item in stages:
         item.pop("_open", None)
         for key in ("changes", "same", "notes"):
             item[key] = [text[:1].upper() + text[1:] for text in item[key]]
-        item["changes"] = item["changes"][:200]
+        if not item.get("removal"):
+            item["changes"] = item["changes"][:200]
         item["commands"] = item["commands"][:50]
         if item["changes"]:
             item["status"] = "change"
@@ -521,6 +526,27 @@ class Client:
             return []
         return rows(self.json("bootstrap", "settings", "status", "omarchy", "--json"), "Omarchy settings")
 
+    def bootstrap_plan(self):
+        """Expand explicit prune hooks without ever executing a configured shell command."""
+        plan = self.json("bootstrap", "plan", "--json")
+        managers = []
+        for item in rows(plan.get("resources", []), "bootstrap resources"):
+            if item["id"]["kind"] != "hook" or item["action"] != "run":
+                continue
+            match = PRUNE_HOOK.fullmatch(item.get("desired", ""))
+            if match and match[1] not in managers:
+                managers.append(match[1])
+        removals = []
+        for manager in managers:
+            output, _ = self.call("bootstrap", "packages", "prune", "--manager", manager, "--dry-run")
+            for line in output.splitlines():
+                if not line.startswith(f"remove {manager}:") or not line.isprintable() or len(line) > 2048:
+                    raise DashboardError(f"Unexpected prune preview for {manager}; review in a terminal")
+                removals.append(line.removeprefix("remove ").removesuffix("@"))
+        if removals:
+            plan["removals"] = sorted(rows(removals, "package removals"))
+        return plan
+
     def bootstrap_rows(self, status, plan, declarations):
         result = []
         installed_plugins = None
@@ -561,6 +587,8 @@ class Client:
             else:
                 append("repo", name, current, desired, action)
 
+        for name in plan.get("removals", []):
+            append("package", name, "installed", "absent", "remove")
         for item in status.get("omarchy_settings", []):
             state = item["state"]
             action = "noop" if state == "set" else "unknown" if state in ("unknown", "error", "unavailable") else "set"
@@ -833,7 +861,7 @@ class Client:
         settings = collect("Omarchy settings", self.omarchy_settings)
         if status is not None and self.has_omarchy_settings and settings is not None:
             status["omarchy_settings"] = settings
-        plan = collect("Bootstrap plan", lambda: self.json("bootstrap", "plan", "--json"))
+        plan = collect("Bootstrap plan", self.bootstrap_plan)
         if status is not None and plan is not None and dot is not None and source_data and settings is not None:
             data["preview_fingerprint"] = self.fingerprint(status, plan, dot)
             data["bootstrap_preview"] = collect("Bootstrap preview", self.cached_preview)
@@ -885,11 +913,10 @@ class Client:
         status = self.json("bootstrap", "status", "--json")
         if self.has_omarchy_settings:
             status["omarchy_settings"] = self.omarchy_settings()
-        fingerprint = self.fingerprint(status,
-                                       self.json("bootstrap", "plan", "--json"),
-                                       self.json("dot", "status", "--json"))
+        plan = self.bootstrap_plan()
+        fingerprint = self.fingerprint(status, plan, self.json("dot", "status", "--json"))
         output, _ = self.call("bootstrap", "--skip-dirty", "--dry-run", timeout=180, merge=True)
-        result = dict(parse_preview(output), fingerprint=fingerprint,
+        result = dict(parse_preview(output, plan.get("removals", [])), fingerprint=fingerprint,
                       checked_at=datetime.datetime.now().astimezone().isoformat())
         reviewed = [fingerprint, result["stages"], result["warnings"]]
         result["token"] = hashlib.sha256(json.dumps(reviewed, sort_keys=True).encode()).hexdigest()

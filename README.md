@@ -33,6 +33,11 @@ labelled with the scope it came from, so the same plugin works on any machine.
   re-run in the background whenever the bootstrap plan, status, Omarchy settings, dotfiles, or
   config change, and cached in `~/.local/state/omarchy-mise/bootstrap-preview.json`,
   so the page opens instantly.
+- **Package removals:** for explicit bootstrap hooks of the form
+  `mise bootstrap packages prune --manager NAME --yes`, the panel runs the
+  corresponding provider dry run and includes each candidate in the pending
+  count, preview and confirmation check. It never runs hook text to preview it.
+  Without those hooks, the panel does not add pruning to bootstrap.
 
 ## Actions
 

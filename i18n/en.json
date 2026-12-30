@@ -203,7 +203,7 @@
   "action.reviewConflicts": "Review conflicts",
   "action.reviewIncoming": "Review incoming",
   "action.applyBootstrap": "Apply bootstrap",
-  "confirm.bootstrap": "Apply bootstrap for %1? This can install packages, change services and run hooks and tasks.",
+  "confirm.bootstrap": "Apply bootstrap for %1? This can install or remove packages, change services and run hooks and tasks.",
   "confirm.pull": {
     "one": "Write %1 incoming change to this machine?",
     "other": "Write %1 incoming changes to this machine?"
